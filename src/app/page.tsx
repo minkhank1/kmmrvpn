@@ -5,7 +5,6 @@ import { db } from "@/lib/firebase";
 import {
   collection,
   doc,
-  getDoc,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -13,10 +12,13 @@ import {
   onSnapshot,
   query,
   orderBy,
+  arrayUnion,
+  arrayRemove,
 } from "firebase/firestore";
 import {
   Home,
   Server,
+  Package,
   Shield,
   Copy,
   Check,
@@ -32,6 +34,12 @@ import {
   UserCheck,
   ExternalLink,
   Crown,
+  RefreshCw,
+  MessageCircle,
+  Lock,
+  Send,
+  UserPlus,
+  CheckCircle2,
 } from "lucide-react";
 
 interface ServerItem {
@@ -40,9 +48,18 @@ interface ServerItem {
   country: string;
   flag: string;
   category: "outline" | "v2ray";
+  tier: "trial" | "premium";
   key: string;
-  ping?: number;
+  ping: number;
   createdAt: number;
+}
+
+interface PackageItem {
+  id: string;
+  name: string;
+  days: number;
+  price: number;
+  badge?: string;
 }
 
 interface UserProfile {
@@ -52,11 +69,23 @@ interface UserProfile {
   isPremium: boolean;
   isActive: boolean;
   expireAt: number;
+  accessKeyToken: string;
+  keyResetHistory?: number[];
   selectedOutlineServerId?: string;
   selectedV2rayServerId?: string;
 }
 
-const ADMIN_TG_ID = process.env.NEXT_PUBLIC_ADMIN_TG_ID || "";
+const SUPER_ADMIN_ID = process.env.NEXT_PUBLIC_ADMIN_TG_ID || "8856358014";
+const CHANNEL_INVITE_LINK = "https://t.me/+5731669949"; // Replace with your exact public/private invite link if needed
+
+function generateRandomToken() {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let res = "kmmr_";
+  for (let i = 0; i < 14; i++) {
+    res += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return res;
+}
 
 function parseKeyInfo(rawKey: string) {
   const trimmed = rawKey.trim();
@@ -73,7 +102,7 @@ function parseKeyInfo(rawKey: string) {
   }
 
   const flagMatch = tag.match(/[\uD83C][\uDDE6-\uDDFF][\uD83C][\uDDE6-\uDDFF]/);
-  const flag = flagMatch ? flagMatch[0] : "🌐";
+  const flag = flagMatch ? flagMatch[0] : "🇸🇬";
 
   const flagMap: Record<string, string> = {
     "🇸🇬": "Singapore",
@@ -91,26 +120,44 @@ function parseKeyInfo(rawKey: string) {
   };
 
   const country = flagMap[flag] || "Global Server";
-  return { category, flag, country, tag };
+  return { category, flag, country };
 }
 
 export default function KMMRVPNApp() {
-  const [activeTab, setActiveTab] = useState<"home" | "servers" | "admin">("home");
+  const [isTelegramEnv, setIsTelegramEnv] = useState<boolean | null>(null);
+  const [isSubscribed, setIsSubscribed] = useState<boolean | null>(null);
+  const [checkingSub, setCheckingSub] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<"home" | "servers" | "packages" | "admin">("home");
   const [protocol, setProtocol] = useState<"outline" | "v2ray">("outline");
   const [tgUser, setTgUser] = useState<{ id: string; name: string; username?: string } | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [servers, setServers] = useState<ServerItem[]>([]);
+  const [packages, setPackages] = useState<PackageItem[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [adminIds, setAdminIds] = useState<string[]>([SUPER_ADMIN_ID]);
+  const [adminUsername, setAdminUsername] = useState("Farah_VPN");
+
   const [copied, setCopied] = useState(false);
   const [expandedCountry, setExpandedCountry] = useState<string | null>(null);
   const [domain, setDomain] = useState("");
+  const [selectedPkgId, setSelectedPkgId] = useState<string>("");
 
-  // Admin States
+  // Admin Sub-tabs & States
+  const [adminSection, setAdminSection] = useState<"servers" | "users" | "packages" | "broadcast" | "admins">("servers");
+  const [adminServerFilter, setAdminServerFilter] = useState<string>("all");
+
+  // Add/Edit Server
+  const [editingServer, setEditingServer] = useState<ServerItem | null>(null);
   const [newKeyInput, setNewKeyInput] = useState("");
   const [newServerName, setNewServerName] = useState("");
-  const [newServerCountry, setNewServerCountry] = useState("");
+  const [newServerCountry, setNewServerCountry] = useState("Singapore");
   const [newServerFlag, setNewServerFlag] = useState("🇸🇬");
   const [newServerCategory, setNewServerCategory] = useState<"outline" | "v2ray">("outline");
+  const [newServerTier, setNewServerTier] = useState<"trial" | "premium">("trial");
+  const [newServerPing, setNewServerPing] = useState<number>(80);
+
+  // Edit User
   const [userSearch, setUserSearch] = useState("");
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [editName, setEditName] = useState("");
@@ -118,50 +165,117 @@ export default function KMMRVPNApp() {
   const [editIsPremium, setEditIsPremium] = useState(false);
   const [editIsActive, setEditIsActive] = useState(true);
 
-  const isAdmin = tgUser?.id === ADMIN_TG_ID;
+  // Packages Admin
+  const [pkgName, setPkgName] = useState("");
+  const [pkgDays, setPkgDays] = useState(30);
+  const [pkgPrice, setPkgPrice] = useState(5000);
+  const [editingPkg, setEditingPkg] = useState<PackageItem | null>(null);
 
+  // Broadcast Admin
+  const [msgTarget, setMsgTarget] = useState("ALL");
+  const [msgBody, setMsgBody] = useState("");
+  const [msgBtnText, setMsgBtnText] = useState("");
+  const [msgBtnUrl, setMsgBtnUrl] = useState("");
+  const [sendingMsg, setSendingMsg] = useState(false);
+
+  // Admins Management
+  const [newAdminIdInput, setNewAdminIdInput] = useState("");
+
+  const isAdmin = tgUser ? adminIds.includes(tgUser.id) : false;
+
+  // 1. Strict Telegram WebApp Environment Verification
   useEffect(() => {
     if (typeof window !== "undefined") {
       setDomain(window.location.host);
       const tg = (window as any).Telegram?.WebApp;
-      if (tg) {
+      if (tg && tg.initData && tg.initData.length > 0 && tg.initDataUnsafe?.user) {
         tg.ready();
         tg.expand();
-        const user = tg.initDataUnsafe?.user;
-        if (user) {
-          setTgUser({
-            id: String(user.id),
-            name: [user.first_name, user.last_name].filter(Boolean).join(" ") || "User",
-            username: user.username,
-          });
-          return;
-        }
+        const user = tg.initDataUnsafe.user;
+        setTgUser({
+          id: String(user.id),
+          name: [user.first_name, user.last_name].filter(Boolean).join(" ") || "User",
+          username: user.username,
+        });
+        setIsTelegramEnv(true);
+      } else {
+        setIsTelegramEnv(false);
       }
-      // Fallback for browser testing
-      setTgUser({
-        id: ADMIN_TG_ID || "8856358014",
-        name: "Admin Preview",
-      });
     }
   }, []);
 
-  // Load or Create User Profile
+  // 2. Load System Settings (Admin list & Support username)
   useEffect(() => {
-    if (!tgUser) return;
+    const sysRef = doc(db, "settings", "global");
+    const unsub = onSnapshot(sysRef, async (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        const list = data.adminIds || [SUPER_ADMIN_ID];
+        if (!list.includes(SUPER_ADMIN_ID)) list.push(SUPER_ADMIN_ID);
+        setAdminIds(list);
+        if (data.adminUsername) setAdminUsername(data.adminUsername);
+      } else {
+        await setDoc(sysRef, {
+          adminIds: [SUPER_ADMIN_ID],
+          adminUsername: "Farah_VPN",
+        });
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // 3. Check Channel Subscription
+  const verifyChannelSubscription = async (uid: string) => {
+    setCheckingSub(true);
+    try {
+      const res = await fetch("/api/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "check_sub", tgId: uid }),
+      });
+      const data = await res.json();
+      setIsSubscribed(Boolean(data.isSubscribed));
+    } catch {
+      setIsSubscribed(false);
+    } finally {
+      setCheckingSub(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tgUser && isTelegramEnv) {
+      if (adminIds.includes(tgUser.id)) {
+        setIsSubscribed(true);
+      } else {
+        verifyChannelSubscription(tgUser.id);
+      }
+    }
+  }, [tgUser, isTelegramEnv, adminIds]);
+
+  // 4. Load or Create User Profile
+  useEffect(() => {
+    if (!tgUser || !isTelegramEnv) return;
     const userRef = doc(db, "users", tgUser.id);
 
     const unsub = onSnapshot(userRef, async (snap) => {
       if (snap.exists()) {
-        setUserProfile(snap.data() as UserProfile);
+        const data = snap.data() as UserProfile;
+        if (!data.accessKeyToken) {
+          const newTok = generateRandomToken();
+          await updateDoc(userRef, { accessKeyToken: newTok });
+        }
+        setUserProfile(data);
       } else {
-        const defaultExpire = Date.now() + 7 * 24 * 60 * 60 * 1000; // 7 days free trial
+        const defaultExpire = Date.now() + 3 * 24 * 60 * 60 * 1000; // 3 days free trial
         const newProfile: UserProfile = {
           tgId: tgUser.id,
           name: tgUser.name,
           username: tgUser.username || "",
-          isPremium: tgUser.id === ADMIN_TG_ID,
+          isPremium: adminIds.includes(tgUser.id),
           isActive: true,
           expireAt: defaultExpire,
+          accessKeyToken: generateRandomToken(),
+          keyResetHistory: [],
         };
         await setDoc(userRef, newProfile);
         setUserProfile(newProfile);
@@ -169,10 +283,11 @@ export default function KMMRVPNApp() {
     });
 
     return () => unsub();
-  }, [tgUser]);
+  }, [tgUser, isTelegramEnv]);
 
-  // Load Servers
+  // 5. Load Servers
   useEffect(() => {
+    if (!isTelegramEnv) return;
     const q = query(collection(db, "servers"), orderBy("createdAt", "desc"));
     const unsub = onSnapshot(q, (snapshot) => {
       const list: ServerItem[] = snapshot.docs.map((d) => ({
@@ -182,9 +297,35 @@ export default function KMMRVPNApp() {
       setServers(list);
     });
     return () => unsub();
-  }, []);
+  }, [isTelegramEnv]);
 
-  // Load All Users if Admin
+  // 6. Load Packages (Seed defaults if empty)
+  useEffect(() => {
+    if (!isTelegramEnv) return;
+    const unsub = onSnapshot(collection(db, "packages"), async (snapshot) => {
+      if (snapshot.empty) {
+        const defaults = [
+          { name: "၁ လစာ Package", days: 30, price: 5000, badge: "" },
+          { name: "၂ လစာ Package", days: 60, price: 9000, badge: "လူကြိုက်အများဆုံး" },
+          { name: "၃ လစာ Package", days: 90, price: 13000, badge: "အတန်ဆုံး" },
+        ];
+        for (const p of defaults) {
+          await addDoc(collection(db, "packages"), p);
+        }
+      } else {
+        const list: PackageItem[] = snapshot.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<PackageItem, "id">) }))
+          .sort((a, b) => a.days - b.days);
+        setPackages(list);
+        if (!selectedPkgId && list.length > 0) {
+          setSelectedPkgId(list[0].id);
+        }
+      }
+    });
+    return () => unsub();
+  }, [isTelegramEnv]);
+
+  // 7. Load All Users for Admin
   useEffect(() => {
     if (!isAdmin) return;
     const unsub = onSnapshot(collection(db, "users"), (snapshot) => {
@@ -194,22 +335,110 @@ export default function KMMRVPNApp() {
     return () => unsub();
   }, [isAdmin]);
 
+  // BLOCK DIRECT BROWSER ACCESS
+  if (isTelegramEnv === null) {
+    return <div className="min-h-screen bg-[#0b1120] flex items-center justify-center text-cyan-400">Loading...</div>;
+  }
+
+  if (isTelegramEnv === false) {
+    return (
+      <div className="min-h-screen bg-[#070b14] text-white flex flex-col items-center justify-center p-6 text-center">
+        <div className="w-16 h-16 rounded-2xl bg-rose-500/15 border border-rose-500/40 flex items-center justify-center mb-4">
+          <Lock className="w-8 h-8 text-rose-400" />
+        </div>
+        <h1 className="text-xl font-bold text-rose-400">403 - Access Restricted</h1>
+        <p className="text-sm text-slate-400 mt-2 max-w-xs">
+          ဤစနစ်ကို Web Browser မှ တိုက်ရိုက်ဝင်ရောက်ခွင့် ပိတ်ပင်ထားပါသည်။ Telegram Bot မှတစ်ဆင့်သာ ဝင်ရောက်အသုံးပြုပါ။
+        </p>
+      </div>
+    );
+  }
+
+  // BLOCK IF NOT SUBSCRIBED TO TELEGRAM CHANNEL
+  if (isSubscribed === false) {
+    return (
+      <div className="min-h-screen bg-[#0b1120] text-white flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
+        <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center mb-4">
+          <Shield className="w-8 h-8 text-cyan-400" />
+        </div>
+        <h1 className="text-xl font-bold text-white">K-MMR VPN Channel Join ရန်လိုအပ်ပါသည်</h1>
+        <p className="text-sm text-slate-400 mt-2 leading-relaxed">
+          Free VPN အသုံးပြုနိုင်ရန် ကျွန်ုပ်တို့၏ Official Telegram Channel ကို အရင်ဆုံး Subscribe (Join) ပြုလုပ်ပေးပါ။
+        </p>
+        <div className="w-full space-y-3 mt-6">
+          <a
+            href={`https://t.me/c/5731669949/1`}
+            target="_blank"
+            rel="noreferrer"
+            className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2"
+          >
+            <span>1. Channel သို့ Join ပြုလုပ်ရန်</span>
+            <ExternalLink className="w-4 h-4" />
+          </a>
+          <button
+            onClick={() => tgUser && verifyChannelSubscription(tgUser.id)}
+            disabled={checkingSub}
+            className="w-full py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-cyan-400 font-bold text-sm border border-slate-700"
+          >
+            {checkingSub ? "စစ်ဆေးနေပါသည်..." : "2. Join ပြီးပါပြီ (ပြန်လည်စစ်ဆေးမည်)"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const isExpired = userProfile ? userProfile.expireAt < Date.now() || !userProfile.isActive : false;
+  const daysLeft = userProfile
+    ? Math.max(0, Math.ceil((userProfile.expireAt - Date.now()) / (1000 * 60 * 60 * 24)))
+    : 0;
+
   const filteredServers = servers.filter((s) => s.category === protocol);
   const selectedServerId =
     protocol === "outline"
       ? userProfile?.selectedOutlineServerId
       : userProfile?.selectedV2rayServerId;
 
+  const availableUserServers = filteredServers.filter(
+    (s) => userProfile?.isPremium || s.tier === "trial"
+  );
   const currentServer =
-    filteredServers.find((s) => s.id === selectedServerId) || filteredServers[0];
+    availableUserServers.find((s) => s.id === selectedServerId) || availableUserServers[0];
 
+  const token = userProfile?.accessKeyToken || "";
   const dynamicKey =
     protocol === "outline"
-      ? `ssconf://${domain}/api/sub/outline/${tgUser?.id}#K-MMR-VPN`
-      : `https://${domain}/api/sub/v2ray/${tgUser?.id}`;
+      ? `ssconf://${domain}/api/sub/outline/${token}#K-MMR-VPN`
+      : `https://${domain}/api/sub/v2ray/${token}`;
+
+  // Regenerate Key (Max 3 times per 7 days)
+  const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const recentResets = (userProfile?.keyResetHistory || []).filter((ts) => ts > oneWeekAgo);
+  const resetsRemaining = Math.max(0, 3 - recentResets.length);
+
+  const handleRegenerateKey = async () => {
+    if (!tgUser || !userProfile) return;
+    if (resetsRemaining <= 0) {
+      alert("တစ်ပတ်အတွင်း Key အသစ်ထုတ်ယူခွင့် (၃) ကြိမ် ပြည့်သွားပါပြီ။");
+      return;
+    }
+    if (!confirm(`Key အသစ်ထုတ်ပါက Key အဟောင်း ပျက်သွားပါမည်။ ဆက်လုပ်မလား? (ယခုအပတ် ${resetsRemaining} ကြိမ် ကျန်ပါသေးသည်)`)) {
+      return;
+    }
+    const updatedHistory = [...recentResets, Date.now()];
+    await updateDoc(doc(db, "users", tgUser.id), {
+      accessKeyToken: generateRandomToken(),
+      keyResetHistory: updatedHistory,
+    });
+    alert("Key အသစ် ထုတ်ယူပြီးပါပြီ။ Key အဟောင်းကို ဖျက်သိမ်းလိုက်ပါပြီ။");
+  };
 
   const handleSelectServer = async (server: ServerItem) => {
-    if (!tgUser) return;
+    if (!tgUser || !userProfile) return;
+    if (server.tier === "premium" && !userProfile.isPremium) {
+      alert("ဤ Server သည် VIP Member များအတွက်သာ ဖြစ်ပါသည်။ Package ဝယ်ယူပြီး အသုံးပြုနိုင်ပါသည်။");
+      setActiveTab("packages");
+      return;
+    }
     const userRef = doc(db, "users", tgUser.id);
     if (server.category === "outline") {
       await updateDoc(userRef, { selectedOutlineServerId: server.id });
@@ -220,22 +449,47 @@ export default function KMMRVPNApp() {
   };
 
   const handleCopyKey = () => {
+    if (isExpired) {
+      alert("သက်တမ်းကုန်ဆုံးနေပါသဖြင့် Key အသုံးပြု၍ မရပါ။");
+      return;
+    }
     navigator.clipboard.writeText(dynamicKey);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleShareKey = () => {
+  // Fix ERR_UNKNOWN_URL_SCHEME in Telegram WebApp
+  const handleOpenOutlineApp = () => {
+    if (isExpired) {
+      alert("သက်တမ်းကုန်ဆုံးနေပါသဖြင့် Key အသုံးပြု၍ မရပါ။");
+      return;
+    }
+    navigator.clipboard.writeText(dynamicKey);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2500);
+
     const tg = (window as any).Telegram?.WebApp;
-    const text = `🔐 K-MMR VPN Access Key (${protocol.toUpperCase()}):\n${dynamicKey}`;
-    if (tg) {
-      tg.openTelegramLink(`https://t.me/share/url?url=${encodeURIComponent(dynamicKey)}&text=${encodeURIComponent("K-MMR VPN Access Key")}`);
+    if (tg && tg.openLink) {
+      try {
+        tg.openLink(dynamicKey);
+      } catch {
+        // Fallback already copied to clipboard
+      }
+    }
+    alert("✅ Key ကို Copy ကူးပြီးပါပြီ!\n\nOutline App ကို ဖွင့်လိုက်ပါက Auto Detect ပေါ်လာပါမည် (သို့မဟုတ် '+' နှိပ်ပြီး Paste ချ၍ Add လုပ်ပါ)။");
+  };
+
+  const handleContactAdmin = (customText: string) => {
+    const tg = (window as any).Telegram?.WebApp;
+    const url = `https://t.me/${adminUsername.replace("@", "")}?text=${encodeURIComponent(customText)}`;
+    if (tg && tg.openTelegramLink) {
+      tg.openTelegramLink(url);
     } else {
-      navigator.clipboard.writeText(text);
-      alert("Key copied for sharing!");
+      window.open(url, "_blank");
     }
   };
 
+  // Admin Server Handlers
   const handleKeyPasteAutoFill = (val: string) => {
     setNewKeyInput(val);
     if (val.startsWith("ss://") || val.startsWith("vless://") || val.startsWith("vmess://")) {
@@ -249,29 +503,102 @@ export default function KMMRVPNApp() {
     }
   };
 
-  const handleAddServer = async (e: React.FormEvent) => {
+  const handleSaveServer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newKeyInput.trim()) return;
-    await addDoc(collection(db, "servers"), {
-      name: newServerName.trim() || `${newServerCountry} Node`,
-      country: newServerCountry.trim() || "Singapore",
-      flag: newServerFlag.trim() || "🇸🇬",
+    const payload = {
+      name: newServerName.trim(),
+      country: newServerCountry.trim(),
+      flag: newServerFlag.trim(),
       category: newServerCategory,
+      tier: newServerTier,
       key: newKeyInput.trim(),
-      ping: Math.floor(45 + Math.random() * 55),
-      createdAt: Date.now(),
-    });
+      ping: Number(newServerPing) || 80,
+    };
+
+    if (editingServer) {
+      await updateDoc(doc(db, "servers", editingServer.id), payload);
+      setEditingServer(null);
+      alert("Server ပြင်ဆင်ပြီးပါပြီ!");
+    } else {
+      await addDoc(collection(db, "servers"), {
+        ...payload,
+        createdAt: Date.now(),
+      });
+      alert("Server အသစ်ထည့်သွင်းပြီးပါပြီ!");
+    }
     setNewKeyInput("");
     setNewServerName("");
-    alert("Server added successfully!");
+  };
+
+  const startEditServer = (srv: ServerItem) => {
+    setEditingServer(srv);
+    setNewKeyInput(srv.key);
+    setNewServerName(srv.name);
+    setNewServerCountry(srv.country);
+    setNewServerFlag(srv.flag);
+    setNewServerCategory(srv.category);
+    setNewServerTier(srv.tier || "trial");
+    setNewServerPing(srv.ping || 80);
   };
 
   const handleDeleteServer = async (id: string) => {
-    if (confirm("Are you sure you want to delete this server?")) {
+    if (confirm("ဤ Server ကို ဖျက်မည်မှာ သေချာပါသလား?")) {
       await deleteDoc(doc(db, "servers", id));
     }
   };
 
+  // Admin Package Handlers
+  const handleSavePackage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (editingPkg) {
+      await updateDoc(doc(db, "packages", editingPkg.id), {
+        name: pkgName,
+        days: Number(pkgDays),
+        price: Number(pkgPrice),
+      });
+      setEditingPkg(null);
+    } else {
+      await addDoc(collection(db, "packages"), {
+        name: pkgName,
+        days: Number(pkgDays),
+        price: Number(pkgPrice),
+      });
+    }
+    setPkgName("");
+    setPkgDays(30);
+    setPkgPrice(5000);
+    alert("Package သိမ်းဆည်းပြီးပါပြီ!");
+  };
+
+  // Admin Broadcast Handler
+  const handleSendBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!msgBody.trim()) return;
+    setSendingMsg(true);
+    try {
+      const res = await fetch("/api/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "send_message",
+          targetTgId: msgTarget,
+          messageText: msgBody,
+          buttonText: msgBtnText.trim(),
+          buttonUrl: msgBtnUrl.trim(),
+        }),
+      });
+      const data = await res.json();
+      alert(`Message ပေးပို့ပြီးပါပြီ! (စုစုပေါင်း ${data.sentCount || 0} ဦးထံ ရောက်ရှိသည်)`);
+      setMsgBody("");
+    } catch {
+      alert("ပေးပို့မှု မအောင်မြင်ပါ။");
+    } finally {
+      setSendingMsg(false);
+    }
+  };
+
+  // Admin User Edit
   const openEditUserModal = (u: UserProfile) => {
     setEditingUser(u);
     setEditName(u.name);
@@ -291,31 +618,27 @@ export default function KMMRVPNApp() {
       expireAt: newExpireTimestamp,
     });
     setEditingUser(null);
-    alert("User updated!");
+    alert("User အချက်အလက် ပြင်ဆင်ပြီးပါပြီ!");
   };
 
-  const quickExtendDays = (days: number) => {
-    const current = editExpireDate ? new Date(editExpireDate).getTime() : Date.now();
-    const base = Math.max(current, Date.now());
-    const updated = new Date(base + days * 24 * 60 * 60 * 1000);
-    setEditExpireDate(updated.toISOString().split("T")[0]);
-  };
-
-  const daysLeft = userProfile
-    ? Math.max(0, Math.ceil((userProfile.expireAt - Date.now()) / (1000 * 60 * 60 * 24)))
-    : 0;
-  const isExpired = userProfile ? userProfile.expireAt < Date.now() || !userProfile.isActive : false;
-
-  // Group servers by country
   const groupedByCountry = filteredServers.reduce((acc, srv) => {
     if (!acc[srv.country]) acc[srv.country] = [];
     acc[srv.country].push(srv);
     return acc;
   }, {} as Record<string, ServerItem[]>);
 
+  const adminFilteredServers = servers.filter((s) => {
+    if (adminServerFilter === "all") return true;
+    if (adminServerFilter === "premium" || adminServerFilter === "trial") return s.tier === adminServerFilter;
+    if (adminServerFilter === "outline" || adminServerFilter === "v2ray") return s.category === adminServerFilter;
+    return s.country === adminServerFilter;
+  });
+
+  const selectedPkg = packages.find((p) => p.id === selectedPkgId) || packages[0];
+
   return (
     <div className="min-h-screen bg-[#0b1120] text-white pb-24 max-w-md mx-auto relative shadow-2xl">
-      {/* Top Header Banner */}
+      {/* Top Header */}
       <div className="bg-gradient-to-b from-[#132a5e] to-[#0b1120] pt-5 pb-6 px-5 rounded-b-3xl border-b border-slate-800/80">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2.5">
@@ -336,24 +659,23 @@ export default function KMMRVPNApp() {
                   ? "bg-cyan-500 text-slate-950 border-cyan-400"
                   : "bg-slate-800/80 text-cyan-400 border-slate-700"
               }`}
-              title="Admin Panel"
             >
               <Settings className="w-5 h-5" />
             </button>
           )}
         </div>
 
-        {/* User Profile Row */}
+        {/* User Info Card */}
         <div className="flex items-center gap-3.5 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
-          <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-lg font-bold shadow-md">
+          <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-lg font-bold">
             {userProfile?.name?.charAt(0).toUpperCase() || "U"}
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-xs text-slate-400">မင်္ဂလာပါ</p>
-            <h2 className="font-bold text-base truncate">{userProfile?.name || "Loading..."}</h2>
+            <h2 className="font-bold text-base truncate">{userProfile?.name}</h2>
             <div className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30">
               <Crown className="w-3.5 h-3.5" />
-              <span>{userProfile?.isPremium ? "VIP Member" : "Standard User"}</span>
+              <span>{userProfile?.isPremium ? "VIP Premium" : "Free Trial User"}</span>
             </div>
           </div>
           <div className="text-right text-xs text-slate-400">
@@ -362,17 +684,15 @@ export default function KMMRVPNApp() {
         </div>
       </div>
 
-      {/* MAIN HOME TAB */}
+      {/* TAB 1: HOME */}
       {activeTab === "home" && (
         <div className="px-5 mt-4 space-y-5">
-          {/* Category Switcher (Outline vs V2Ray) */}
+          {/* Outline vs V2Ray Switcher */}
           <div className="grid grid-cols-2 gap-2 p-1.5 bg-[#151e32] rounded-2xl border border-slate-800">
             <button
               onClick={() => setProtocol("outline")}
               className={`py-2.5 rounded-xl text-sm font-semibold transition ${
-                protocol === "outline"
-                  ? "bg-[#2aa8ff] text-slate-950 shadow-lg"
-                  : "text-slate-400 hover:text-white"
+                protocol === "outline" ? "bg-[#2aa8ff] text-slate-950" : "text-slate-400"
               }`}
             >
               Outline VPN
@@ -380,56 +700,60 @@ export default function KMMRVPNApp() {
             <button
               onClick={() => setProtocol("v2ray")}
               className={`py-2.5 rounded-xl text-sm font-semibold transition ${
-                protocol === "v2ray"
-                  ? "bg-[#2aa8ff] text-slate-950 shadow-lg"
-                  : "text-slate-400 hover:text-white"
+                protocol === "v2ray" ? "bg-[#2aa8ff] text-slate-950" : "text-slate-400"
               }`}
             >
               V2Ray (VLESS)
             </button>
           </div>
 
-          {/* Connected Server Card */}
+          {/* Selected Server */}
           <div>
             <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-              ချိတ်ဆက်ထားသော SERVER ({protocol.toUpperCase()})
+              ချိတ်ဆက်ထားသော SERVER
             </p>
             <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-3.5">
                 <span className="text-3xl">{currentServer?.flag || "🌐"}</span>
                 <div>
                   <h3 className="font-bold text-base">
-                    {currentServer ? currentServer.name : "Server မရှိသေးပါ"}
+                    {currentServer ? currentServer.name : "Server မရွေးရသေးပါ"}
                   </h3>
                   <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5">
-                    <span>{currentServer?.country || "Select Server"}</span>
+                    <span className={currentServer?.tier === "premium" ? "text-amber-400 font-semibold" : "text-cyan-400"}>
+                      {currentServer?.tier === "premium" ? "Premium" : "Trial"}
+                    </span>
                     <span>•</span>
                     <span className="text-emerald-400 flex items-center gap-1">
                       <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span>
-                      {currentServer?.ping || 68} ms
+                      {currentServer?.ping || 80} ms
                     </span>
                   </div>
                 </div>
               </div>
               <button
                 onClick={() => setActiveTab("servers")}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-400 text-xs font-semibold border border-slate-700 transition"
+                className="px-3.5 py-2 rounded-xl bg-slate-800 text-cyan-400 text-xs font-semibold border border-slate-700"
               >
                 ပြောင်းမည်
               </button>
             </div>
           </div>
 
-          {/* Subscription / Expire Date Card (No GB limit) */}
+          {/* Subscription Expire Card */}
           <div>
             <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-              လက်ရှိ အသုံးပြုခွင့် သက်တမ်း
+              လက်ရှိ PACKAGE & သက်တမ်း
             </p>
             <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="font-bold text-base text-white">
-                    {isExpired ? "သက်တမ်းကုန်ဆုံးနေပါသည်" : "Unlimited Data Plan"}
+                  <h3 className="font-bold text-base">
+                    {isExpired
+                      ? "သက်တမ်းကုန်ဆုံးနေပါသည်"
+                      : userProfile?.isPremium
+                      ? "VIP Unlimited Plan"
+                      : "Free Trial Plan"}
                   </h3>
                   <p className="text-xs text-slate-400 mt-1">
                     Exp:{" "}
@@ -444,86 +768,115 @@ export default function KMMRVPNApp() {
                 </div>
                 <span
                   className={`px-3 py-1 rounded-full text-xs font-bold ${
-                    isExpired
-                      ? "bg-rose-500/20 text-rose-400 border border-rose-500/30"
-                      : "bg-cyan-500/15 text-cyan-400 border border-cyan-500/30"
+                    isExpired ? "bg-rose-500/20 text-rose-400" : "bg-cyan-500/15 text-cyan-400"
                   }`}
                 >
                   {isExpired ? "Expired" : `${daysLeft} ရက် ကျန်`}
                 </span>
               </div>
-
-              {/* Status Bar */}
-              <div className="w-full bg-slate-800 h-2 rounded-full mt-3.5 overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${
-                    isExpired ? "bg-rose-500 w-full" : "bg-[#2aa8ff]"
-                  }`}
-                  style={{ width: isExpired ? "100%" : `${Math.min(100, (daysLeft / 30) * 100)}%` }}
-                />
-              </div>
-              <div className="flex justify-between items-center mt-2 text-xs">
-                <span className="text-cyan-400 font-medium">Unlimited Bandwidth (Free)</span>
-                <span className="text-slate-400">Auto-Switch Enabled</span>
-              </div>
             </div>
           </div>
 
-          {/* Dynamic Access Key Card */}
+          {/* Dynamic Access Key */}
           <div>
-            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-              သင်၏ ACCESS KEY (Server ပြောင်းလည်း Key ပြောင်းရန်မလိုပါ)
-            </p>
-            <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
-              <div className="flex items-start justify-between gap-2 bg-[#0b1120] p-3 rounded-xl border border-slate-800">
-                <code className="text-xs text-slate-300 break-all font-mono leading-relaxed">
-                  {dynamicKey}
-                </code>
-                <button
-                  onClick={handleCopyKey}
-                  className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-cyan-400 transition"
-                >
-                  {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                  <span>{copied ? "ကူးပြီး" : "ကူးယူမည်"}</span>
-                </button>
-              </div>
-
+            <div className="flex items-center justify-between mb-2">
+              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                သင်၏ ACCESS KEY
+              </p>
               <button
-                onClick={handleShareKey}
-                className="flex items-center gap-2 text-xs text-cyan-400 hover:text-cyan-300 font-medium pt-1"
+                onClick={handleRegenerateKey}
+                className="flex items-center gap-1 text-[11px] text-amber-400 hover:text-amber-300 font-medium"
               >
-                <Share2 className="w-4 h-4" />
-                <span>Key မျှဝေမည်</span>
+                <RefreshCw className="w-3 h-3" />
+                <span>Key အသစ်ထုတ်မည် ({resetsRemaining}/3 ကျန်)</span>
               </button>
             </div>
+
+            <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+              {isExpired ? (
+                <div className="bg-rose-500/10 border border-rose-500/30 p-3.5 rounded-xl text-center">
+                  <p className="text-xs text-rose-400 font-semibold">
+                    ⛔ သက်တမ်းကုန်ဆုံးသွားပါသဖြင့် သင့် Key ကို ယာယီပိတ်ထားပါသည်။
+                  </p>
+                  <button
+                    onClick={() => setActiveTab("packages")}
+                    className="mt-2 px-4 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-bold"
+                  >
+                    သက်တမ်းပြန်တိုးရန်
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-start justify-between gap-2 bg-[#0b1120] p-3 rounded-xl border border-slate-800">
+                    <code className="text-xs text-slate-300 break-all font-mono leading-relaxed">
+                      {dynamicKey}
+                    </code>
+                    <button
+                      onClick={handleCopyKey}
+                      className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-medium text-cyan-400"
+                    >
+                      {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                      <span>{copied ? "ကူးပြီး" : "ကူးယူမည်"}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1">
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(dynamicKey);
+                        alert("Key ကို Copy ကူးပြီးပါပြီ!");
+                      }}
+                      className="flex items-center gap-1.5 text-xs text-cyan-400 font-medium"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Key မျှဝေမည်</span>
+                    </button>
+
+                    <button
+                      onClick={() =>
+                        handleContactAdmin(
+                          `မင်္ဂလာပါ Admin၊ ကျွန်တော့် VPN Key အသုံးပြုမရဖြစ်နေလို့ ကူညီစစ်ဆေးပေးပါခင်ဗျာ။ (User ID: ${tgUser?.id})`
+                        )
+                      }
+                      className="flex items-center gap-1.5 text-xs text-rose-400 hover:text-rose-300 font-medium"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>Key သုံးမရပါက Admin ဆက်သွယ်ရန်</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
 
-          {/* Main Action Button */}
-          {protocol === "outline" ? (
-            <a
-              href={dynamicKey}
-              className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] hover:bg-[#1e96eb] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 transition"
-            >
-              <span>Outline တွင် Key ထည့်မည်</span>
-              <ExternalLink className="w-4 h-4" />
-            </a>
-          ) : (
-            <button
-              onClick={handleCopyKey}
-              className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] hover:bg-[#1e96eb] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 transition"
-            >
-              <span>V2Ray Subscription Link ကူးယူမည်</span>
-              <Copy className="w-4 h-4" />
-            </button>
+          {/* Primary Action Button */}
+          {!isExpired && (
+            protocol === "outline" ? (
+              <button
+                onClick={handleOpenOutlineApp}
+                className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20"
+              >
+                <span>Outline တွင် Key ထည့်မည်</span>
+                <ExternalLink className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                onClick={handleCopyKey}
+                className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20"
+              >
+                <span>V2Ray Subscription Link ကူးယူမည်</span>
+                <Copy className="w-4 h-4" />
+              </button>
+            )
           )}
         </div>
       )}
 
-      {/* SERVERS TAB */}
+      {/* TAB 2: SERVERS */}
       {activeTab === "servers" && (
         <div className="px-5 mt-4 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-xl font-bold">ဆာဗာများ ({protocol.toUpperCase()})</h2>
+            <h2 className="text-xl font-bold">ဆာဗာများ</h2>
             <div className="flex gap-1.5 bg-[#151e32] p-1 rounded-xl border border-slate-800">
               <button
                 onClick={() => setProtocol("outline")}
@@ -544,346 +897,550 @@ export default function KMMRVPNApp() {
             </div>
           </div>
 
-          <p className="text-xs text-amber-400 font-semibold tracking-wider">
-            AVAILABLE LOCATIONS
-          </p>
-
-          {Object.keys(groupedByCountry).length === 0 ? (
-            <div className="bg-[#151e32] p-6 rounded-2xl text-center text-sm text-slate-400 border border-slate-800">
-              {protocol.toUpperCase()} Server များ မထည့်ရသေးပါ။
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {Object.entries(groupedByCountry).map(([country, list]) => {
-                const isExpanded = expandedCountry === country;
-                const hasSelected = list.some((s) => s.id === currentServer?.id);
-                return (
-                  <div
-                    key={country}
-                    className="bg-[#151e32] rounded-2xl border border-slate-800 overflow-hidden"
+          <div className="space-y-2.5">
+            {Object.entries(groupedByCountry).map(([country, list]) => {
+              const isExpanded = expandedCountry === country;
+              return (
+                <div key={country} className="bg-[#151e32] rounded-2xl border border-slate-800 overflow-hidden">
+                  <button
+                    onClick={() => setExpandedCountry(isExpanded ? null : country)}
+                    className="w-full p-4 flex items-center justify-between text-left"
                   >
-                    <button
-                      onClick={() => setExpandedCountry(isExpanded ? null : country)}
-                      className="w-full p-4 flex items-center justify-between text-left"
-                    >
-                      <div className="flex items-center gap-3.5">
-                        <span className="text-3xl">{list[0].flag}</span>
-                        <div>
-                          <h3 className="font-bold text-base">{country}</h3>
-                          <p className="text-xs text-slate-400">Server {list.length} ခု</p>
-                        </div>
+                    <div className="flex items-center gap-3.5">
+                      <span className="text-3xl">{list[0].flag}</span>
+                      <div>
+                        <h3 className="font-bold text-base">{country}</h3>
+                        <p className="text-xs text-slate-400">Server {list.length} ခု</p>
                       </div>
-                      <div className="flex items-center gap-2">
-                        {hasSelected && (
-                          <span className="text-xs text-cyan-400 font-semibold">လက်ရှိ</span>
-                        )}
-                        {isExpanded ? (
-                          <ChevronUp className="w-5 h-5 text-slate-400" />
-                        ) : (
-                          <ChevronDown className="w-5 h-5 text-slate-400" />
-                        )}
-                      </div>
-                    </button>
+                    </div>
+                    {isExpanded ? <ChevronUp className="w-5 h-5 text-slate-400" /> : <ChevronDown className="w-5 h-5 text-slate-400" />}
+                  </button>
 
-                    {isExpanded && (
-                      <div className="border-t border-slate-800/80 bg-[#0f172a] divide-y divide-slate-800/60">
-                        {list.map((srv) => {
-                          const active = srv.id === currentServer?.id;
-                          return (
-                            <button
-                              key={srv.id}
-                              onClick={() => handleSelectServer(srv)}
-                              className="w-full px-4 py-3 flex items-center justify-between hover:bg-slate-800/50 transition"
-                            >
-                              <div className="flex items-center gap-3">
-                                <span
-                                  className={`w-2.5 h-2.5 rounded-full ${
-                                    active ? "bg-cyan-400" : "bg-emerald-400"
-                                  }`}
-                                />
-                                <span className="text-sm font-medium">{srv.name}</span>
+                  {isExpanded && (
+                    <div className="border-t border-slate-800/80 bg-[#0f172a] divide-y divide-slate-800/60">
+                      {list.map((srv) => {
+                        const active = srv.id === currentServer?.id;
+                        const locked = srv.tier === "premium" && !userProfile?.isPremium;
+                        return (
+                          <button
+                            key={srv.id}
+                            onClick={() => handleSelectServer(srv)}
+                            className="w-full px-4 py-3 flex items-center justify-between hover:bg-slate-800/50 transition"
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+                              <div className="text-left">
+                                <p className="text-sm font-medium flex items-center gap-1.5">
+                                  <span>{srv.name}</span>
+                                  {srv.tier === "premium" ? (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 font-bold">
+                                      VIP
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-400 font-bold">
+                                      TRIAL
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] text-emerald-400">{srv.ping || 80} ms</p>
                               </div>
-                              <span
-                                className={`text-xs px-2.5 py-1 rounded-lg font-semibold ${
-                                  active
-                                    ? "bg-cyan-500/20 text-cyan-400"
-                                    : "bg-slate-800 text-slate-300"
-                                }`}
-                              >
-                                {active ? "ရွေးထားသည်" : "ချိတ်ဆက်မည်"}
-                              </span>
-                            </button>
-                          );
-                        })}
+                            </div>
+
+                            <span
+                              className={`text-xs px-2.5 py-1 rounded-lg font-semibold ${
+                                locked
+                                  ? "bg-amber-500/20 text-amber-400"
+                                  : active
+                                  ? "bg-cyan-500/20 text-cyan-400"
+                                  : "bg-slate-800 text-slate-300"
+                              }`}
+                            >
+                              {locked ? "🔒 VIP Only" : active ? "လက်ရှိ" : "ချိတ်ဆက်မည်"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: PACKAGES (Matches User Screenshot) */}
+      {activeTab === "packages" && (
+        <div className="px-5 mt-4 space-y-4">
+          <h2 className="text-xl font-bold">ပက်ကေ့ချ်များ</h2>
+
+          <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-2 text-xs text-slate-300">
+            <p className="text-slate-400 font-semibold mb-1">PACKAGE တိုင်းတွင် ပါဝင်သည်များ:</p>
+            <p className="flex items-center gap-2 text-cyan-400">
+              <CheckCircle2 className="w-4 h-4" /> <span>မြန်နှုန်းမြင့် VIP Premium Server များ</span>
+            </p>
+            <p className="flex items-center gap-2 text-cyan-400">
+              <CheckCircle2 className="w-4 h-4" /> <span>Data အကန့်အသတ်မရှိ (Unlimited Bandwidth)</span>
+            </p>
+            <p className="flex items-center gap-2 text-cyan-400">
+              <CheckCircle2 className="w-4 h-4" /> <span>24/7 Admin Customer Service</span>
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            {packages.map((pkg) => {
+              const isSelected = pkg.id === selectedPkg?.id;
+              return (
+                <div
+                  key={pkg.id}
+                  onClick={() => setSelectedPkgId(pkg.id)}
+                  className={`p-4 rounded-2xl border cursor-pointer transition ${
+                    isSelected
+                      ? "bg-[#152542] border-[#2aa8ff] shadow-lg shadow-cyan-500/10"
+                      : "bg-[#151e32] border-slate-800"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-bold text-base">{pkg.name}</h3>
+                      {pkg.badge && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-400 font-semibold">
+                          {pkg.badge}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
+                        isSelected ? "border-[#2aa8ff] bg-[#2aa8ff]" : "border-slate-600"
+                      }`}
+                    >
+                      {isSelected && <Check className="w-3.5 h-3.5 text-slate-950 font-bold" />}
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1">သက်တမ်း {pkg.days} ရက် • VIP Servers</p>
+                  <p className="text-lg font-bold text-white mt-2">
+                    {pkg.price.toLocaleString()} ကျပ်
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+
+          {selectedPkg && (
+            <button
+              onClick={() =>
+                handleContactAdmin(
+                  `မင်္ဂလာပါ Admin၊ K-MMR VPN အတွက် "${selectedPkg.name}" (${selectedPkg.price.toLocaleString()} ကျပ်) Package ဝယ်ယူချင်ပါတယ်ခင်ဗျာ။\n\nMy ID: ${tgUser?.id}`
+                )
+              }
+              className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20"
+            >
+              <span>
+                ဝယ်ယူမည် {selectedPkg.name} • {selectedPkg.price.toLocaleString()} ကျပ်
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: ADMIN PANEL */}
+      {activeTab === "admin" && isAdmin && (
+        <div className="px-5 mt-4 space-y-5">
+          <h2 className="text-xl font-bold text-cyan-400">Admin Control Panel</h2>
+
+          {/* Admin Sub-Menu */}
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {[
+              { id: "servers", label: "Servers" },
+              { id: "users", label: "Users" },
+              { id: "packages", label: "Packages" },
+              { id: "broadcast", label: "Bot Msg" },
+              { id: "admins", label: "Admins" },
+            ].map((item) => (
+              <button
+                key={item.id}
+                onClick={() => setAdminSection(item.id as any)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 ${
+                  adminSection === item.id
+                    ? "bg-cyan-500 text-slate-950"
+                    : "bg-[#151e32] text-slate-400 border border-slate-800"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {/* 1. SERVERS MANAGEMENT */}
+          {adminSection === "servers" && (
+            <div className="space-y-4">
+              <form onSubmit={handleSaveServer} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+                <h3 className="font-bold text-sm text-white">
+                  {editingServer ? "✏️ Server ပြင်ဆင်ရန်" : "➕ Server အသစ်ထည့်ရန်"}
+                </h3>
+                <textarea
+                  rows={2}
+                  value={newKeyInput}
+                  onChange={(e) => handleKeyPasteAutoFill(e.target.value)}
+                  placeholder="ss://... သို့မဟုတ် vless://..."
+                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs font-mono text-white"
+                  required
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={newServerCategory}
+                    onChange={(e) => setNewServerCategory(e.target.value as any)}
+                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                  >
+                    <option value="outline">Outline</option>
+                    <option value="v2ray">V2Ray</option>
+                  </select>
+                  <select
+                    value={newServerTier}
+                    onChange={(e) => setNewServerTier(e.target.value as any)}
+                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                  >
+                    <option value="trial">Trial Server (Free)</option>
+                    <option value="premium">Premium Server (VIP)</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={newServerFlag}
+                    onChange={(e) => setNewServerFlag(e.target.value)}
+                    placeholder="🇸🇬"
+                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    value={newServerCountry}
+                    onChange={(e) => setNewServerCountry(e.target.value)}
+                    placeholder="Country"
+                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                    required
+                  />
+                  <input
+                    type="number"
+                    value={newServerPing}
+                    onChange={(e) => setNewServerPing(Number(e.target.value))}
+                    placeholder="80 ms"
+                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={newServerName}
+                  onChange={(e) => setNewServerName(e.target.value)}
+                  placeholder="Server Name (e.g. Singapore #1)"
+                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                  required
+                />
+                <div className="flex gap-2">
+                  {editingServer && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingServer(null);
+                        setNewKeyInput("");
+                      }}
+                      className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                  <button type="submit" className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs">
+                    {editingServer ? "Update Server" : "Add Server"}
+                  </button>
+                </div>
+              </form>
+
+              {/* Category Filter Tabs */}
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                {["all", "premium", "trial", "outline", "v2ray", ...Array.from(new Set(servers.map((s) => s.country)))].map(
+                  (f) => (
+                    <button
+                      key={f}
+                      onClick={() => setAdminServerFilter(f)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 uppercase ${
+                        adminServerFilter === f ? "bg-amber-400 text-slate-950" : "bg-slate-800 text-slate-300"
+                      }`}
+                    >
+                      {f}
+                    </button>
+                  )
+                )}
+              </div>
+
+              <div className="space-y-2">
+                {adminFilteredServers.map((srv) => (
+                  <div key={srv.id} className="bg-[#151e32] p-3 rounded-xl border border-slate-800 flex items-center justify-between">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold">
+                        {srv.flag} {srv.name}{" "}
+                        <span className="text-[10px] text-amber-400 uppercase">[{srv.tier}]</span>{" "}
+                        <span className="text-[10px] text-cyan-400 uppercase">[{srv.category}]</span>
+                      </p>
+                      <p className="text-[10px] text-slate-400 truncate mt-0.5">{srv.key}</p>
+                    </div>
+                    <div className="flex items-center gap-1 ml-2">
+                      <button onClick={() => startEditServer(srv)} className="p-2 text-cyan-400 hover:bg-slate-800 rounded-lg">
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button onClick={() => handleDeleteServer(srv.id)} className="p-2 text-rose-400 hover:bg-slate-800 rounded-lg">
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 2. USERS MANAGEMENT */}
+          {adminSection === "users" && (
+            <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="User Name သို့မဟုတ် ID ရှာရန်..."
+                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div className="space-y-2 max-h-96 overflow-y-auto">
+                {allUsers
+                  .filter((u) => u.name.toLowerCase().includes(userSearch.toLowerCase()) || u.tgId.includes(userSearch))
+                  .map((u) => (
+                    <div key={u.tgId} className="bg-[#0b1120] p-3 rounded-xl border border-slate-800 flex items-center justify-between">
+                      <div>
+                        <p className="text-xs font-bold">
+                          {u.name} {u.isPremium && <span className="text-amber-400">(VIP)</span>}
+                        </p>
+                        <p className="text-[10px] text-slate-400">ID: {u.tgId}</p>
+                        <p className={`text-[10px] ${u.expireAt < Date.now() ? "text-rose-400" : "text-emerald-400"}`}>
+                          Exp: {new Date(u.expireAt).toLocaleDateString("en-GB")}
+                        </p>
                       </div>
+                      <button onClick={() => openEditUserModal(u)} className="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-400 text-xs font-bold">
+                        Edit
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          {/* 3. PACKAGES MANAGEMENT */}
+          {adminSection === "packages" && (
+            <div className="space-y-4">
+              <form onSubmit={handleSavePackage} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+                <h3 className="font-bold text-sm">{editingPkg ? "Package ပြင်ဆင်ရန်" : "Package အသစ်ထည့်ရန်"}</h3>
+                <input
+                  type="text"
+                  value={pkgName}
+                  onChange={(e) => setPkgName(e.target.value)}
+                  placeholder="Package Name (ဥပမာ - ၁ လစာ Package)"
+                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                  required
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    value={pkgDays}
+                    onChange={(e) => setPkgDays(Number(e.target.value))}
+                    placeholder="Days (30)"
+                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                    required
+                  />
+                  <input
+                    type="number"
+                    value={pkgPrice}
+                    onChange={(e) => setPkgPrice(Number(e.target.value))}
+                    placeholder="Price (5000)"
+                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                    required
+                  />
+                </div>
+                <button type="submit" className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs">
+                  Save Package
+                </button>
+              </form>
+
+              <div className="space-y-2">
+                {packages.map((p) => (
+                  <div key={p.id} className="bg-[#151e32] p-3 rounded-xl border border-slate-800 flex items-center justify-between">
+                    <div>
+                      <p className="text-xs font-bold">{p.name}</p>
+                      <p className="text-[11px] text-cyan-400">
+                        {p.days} ရက် • {p.price.toLocaleString()} ကျပ်
+                      </p>
+                    </div>
+                    <div className="flex gap-1">
+                      <button
+                        onClick={() => {
+                          setEditingPkg(p);
+                          setPkgName(p.name);
+                          setPkgDays(p.days);
+                          setPkgPrice(p.price);
+                        }}
+                        className="p-2 text-cyan-400"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button onClick={() => deleteDoc(doc(db, "packages", p.id))} className="p-2 text-rose-400">
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 4. BOT BROADCAST MESSAGE */}
+          {adminSection === "broadcast" && (
+            <form onSubmit={handleSendBroadcast} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <Send className="w-4 h-4 text-cyan-400" />
+                <span>Bot မှ User များထံ Message & Button ပို့ရန်</span>
+              </h3>
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">ပေးပို့မည့်သူ (ALL သို့မဟုတ် User ID)</label>
+                <input
+                  type="text"
+                  value={msgTarget}
+                  onChange={(e) => setMsgTarget(e.target.value)}
+                  placeholder="ALL (User အားလုံး) သို့မဟုတ် 8856358014"
+                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                  required
+                />
+              </div>
+              <textarea
+                rows={3}
+                value={msgBody}
+                onChange={(e) => setMsgBody(e.target.value)}
+                placeholder="ပေးပို့လိုသော စာသား ရေးပါ..."
+                className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                required
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={msgBtnText}
+                  onChange={(e) => setMsgBtnText(e.target.value)}
+                  placeholder="Button စာသား (Optional)"
+                  className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                />
+                <input
+                  type="url"
+                  value={msgBtnUrl}
+                  onChange={(e) => setMsgBtnUrl(e.target.value)}
+                  placeholder="https://t.me/..."
+                  className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={sendingMsg}
+                className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
+              >
+                {sendingMsg ? "ပေးပို့နေပါသည်..." : "Message ပေးပို့မည်"}
+              </button>
+            </form>
+          )}
+
+          {/* 5. MANAGE ADMINS */}
+          {adminSection === "admins" && (
+            <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+              <h3 className="font-bold text-sm flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-cyan-400" />
+                <span>Admin အသစ်ထပ်တိုးရန်</span>
+              </h3>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newAdminIdInput}
+                  onChange={(e) => setNewAdminIdInput(e.target.value)}
+                  placeholder="Telegram User ID ထည့်ပါ"
+                  className="flex-1 bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                />
+                <button
+                  onClick={async () => {
+                    if (!newAdminIdInput.trim()) return;
+                    await updateDoc(doc(db, "settings", "global"), {
+                      adminIds: arrayUnion(newAdminIdInput.trim()),
+                    });
+                    setNewAdminIdInput("");
+                    alert("Admin အသစ် ထည့်သွင်းပြီးပါပြီ!");
+                  }}
+                  className="px-4 py-2 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
+                >
+                  Add
+                </button>
+              </div>
+
+              <div className="space-y-2 pt-2">
+                {adminIds.map((id) => (
+                  <div key={id} className="flex items-center justify-between bg-[#0b1120] p-2.5 rounded-xl border border-slate-800">
+                    <span className="text-xs font-mono">
+                      ID: {id} {id === SUPER_ADMIN_ID && "(Owner)"}
+                    </span>
+                    {id !== SUPER_ADMIN_ID && (
+                      <button
+                        onClick={() =>
+                          updateDoc(doc(db, "settings", "global"), {
+                            adminIds: arrayRemove(id),
+                          })
+                        }
+                        className="text-rose-400 text-xs"
+                      >
+                        Remove
+                      </button>
                     )}
                   </div>
-                );
-              })}
+                ))}
+              </div>
             </div>
           )}
         </div>
       )}
 
-      {/* ADMIN PANEL TAB */}
-      {activeTab === "admin" && isAdmin && (
-        <div className="px-5 mt-4 space-y-6">
-          <h2 className="text-xl font-bold text-cyan-400">Admin Control Panel</h2>
-
-          {/* Add New Server Form */}
-          <form
-            onSubmit={handleAddServer}
-            className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3"
-          >
-            <h3 className="font-bold text-sm flex items-center gap-2 text-white">
-              <Plus className="w-4 h-4 text-cyan-400" />
-              <span>Server အသစ်ထည့်ရန် (ss:// သို့မဟုတ် vless://)</span>
-            </h3>
-
-            <div>
-              <label className="text-xs text-slate-400 block mb-1">
-                VPN Key Paste ချပါ (Auto Detect လုပ်ပေးပါမည်)
-              </label>
-              <textarea
-                rows={3}
-                value={newKeyInput}
-                onChange={(e) => handleKeyPasteAutoFill(e.target.value)}
-                placeholder="ss://... သို့မဟုတ် vless://..."
-                className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
-                required
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-xs text-slate-400 block mb-1">Category</label>
-                <select
-                  value={newServerCategory}
-                  onChange={(e) => setNewServerCategory(e.target.value as any)}
-                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
-                >
-                  <option value="outline">Outline (ss://)</option>
-                  <option value="v2ray">V2Ray (vless/vmess)</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-xs text-slate-400 block mb-1">Flag Emoji</label>
-                <input
-                  type="text"
-                  value={newServerFlag}
-                  onChange={(e) => setNewServerFlag(e.target.value)}
-                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-xs text-slate-400 block mb-1">Country Name</label>
-                <input
-                  type="text"
-                  value={newServerCountry}
-                  onChange={(e) => setNewServerCountry(e.target.value)}
-                  placeholder="Singapore"
-                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
-                  required
-                />
-              </div>
-              <div>
-                <label className="text-xs text-slate-400 block mb-1">Server Label</label>
-                <input
-                  type="text"
-                  value={newServerName}
-                  onChange={(e) => setNewServerName(e.target.value)}
-                  placeholder="Singapore #101"
-                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
-                  required
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition"
-            >
-              Server ထည့်သွင်းမည်
-            </button>
-          </form>
-
-          {/* Manage Existing Servers */}
-          <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
-            <h3 className="font-bold text-sm text-white">
-              လက်ရှိ Server များ ({servers.length} ခု)
-            </h3>
-            <div className="space-y-2 max-h-60 overflow-y-auto">
-              {servers.map((srv) => (
-                <div
-                  key={srv.id}
-                  className="flex items-center justify-between bg-[#0b1120] p-2.5 rounded-xl border border-slate-800"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold truncate">
-                      {srv.flag} {srv.name} ({srv.category.toUpperCase()})
-                    </p>
-                    <p className="text-[10px] text-slate-500 truncate">{srv.key}</p>
-                  </div>
-                  <button
-                    onClick={() => handleDeleteServer(srv.id)}
-                    className="p-2 text-rose-400 hover:bg-rose-500/10 rounded-lg ml-2"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Manage Users & Expire Dates */}
-          <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
-            <h3 className="font-bold text-sm text-white flex items-center gap-2">
-              <UserCheck className="w-4 h-4 text-cyan-400" />
-              <span>User စီမံခန့်ခွဲမှု ({allUsers.length} ဦး)</span>
-            </h3>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={userSearch}
-                onChange={(e) => setUserSearch(e.target.value)}
-                placeholder="User Name သို့မဟုတ် TG ID ဖြင့်ရှာပါ..."
-                className="w-full bg-[#0b1120] border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white"
-              />
-            </div>
-
-            <div className="space-y-2 max-h-80 overflow-y-auto">
-              {allUsers
-                .filter(
-                  (u) =>
-                    u.name.toLowerCase().includes(userSearch.toLowerCase()) ||
-                    u.tgId.includes(userSearch)
-                )
-                .map((u) => {
-                  const expired = u.expireAt < Date.now() || !u.isActive;
-                  return (
-                    <div
-                      key={u.tgId}
-                      className="bg-[#0b1120] p-3 rounded-xl border border-slate-800 flex items-center justify-between"
-                    >
-                      <div>
-                        <p className="text-xs font-bold">
-                          {u.name}{" "}
-                          {u.isPremium && <span className="text-amber-400">(VIP)</span>}
-                        </p>
-                        <p className="text-[11px] text-slate-400">ID: {u.tgId}</p>
-                        <p
-                          className={`text-[11px] mt-0.5 ${
-                            expired ? "text-rose-400" : "text-emerald-400"
-                          }`}
-                        >
-                          Exp: {new Date(u.expireAt).toLocaleDateString("en-GB")}
-                        </p>
-                      </div>
-                      <button
-                        onClick={() => openEditUserModal(u)}
-                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 text-xs font-semibold flex items-center gap-1"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>Edit</span>
-                      </button>
-                    </div>
-                  );
-                })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Edit User Modal */}
+      {/* User Edit Modal */}
       {editingUser && (
         <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
           <div className="bg-[#151e32] border border-slate-700 rounded-2xl p-5 w-full max-w-sm space-y-4">
-            <h3 className="font-bold text-base text-white">
-              User ပြင်ဆင်ရန် (ID: {editingUser.tgId})
-            </h3>
-
-            <div>
-              <label className="text-xs text-slate-400 block mb-1">Display Name</label>
-              <input
-                type="text"
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs text-slate-400 block mb-1 flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5" />
-                <span>Expire Date သတ်မှတ်ရန်</span>
+            <h3 className="font-bold text-base">User ပြင်ဆင်ရန် ({editingUser.tgId})</h3>
+            <input
+              type="text"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+            />
+            <input
+              type="date"
+              value={editExpireDate}
+              onChange={(e) => setEditExpireDate(e.target.value)}
+              className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+            />
+            <div className="flex items-center justify-between text-xs">
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={editIsPremium} onChange={(e) => setEditIsPremium(e.target.checked)} />
+                <span>VIP Member</span>
               </label>
-              <input
-                type="date"
-                value={editExpireDate}
-                onChange={(e) => setEditExpireDate(e.target.value)}
-                className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
-              />
-              <div className="flex gap-2 mt-2">
-                <button
-                  type="button"
-                  onClick={() => quickExtendDays(7)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs text-cyan-400"
-                >
-                  +7 ရက်
-                </button>
-                <button
-                  type="button"
-                  onClick={() => quickExtendDays(30)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs text-cyan-400"
-                >
-                  +30 ရက်
-                </button>
-                <button
-                  type="button"
-                  onClick={() => quickExtendDays(90)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs text-cyan-400"
-                >
-                  +90 ရက်
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-1">
-              <label className="flex items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={editIsPremium}
-                  onChange={(e) => setEditIsPremium(e.target.checked)}
-                />
-                <span>VIP Badge ပေးမည်</span>
-              </label>
-              <label className="flex items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={editIsActive}
-                  onChange={(e) => setEditIsActive(e.target.checked)}
-                />
-                <span>Account Active</span>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={editIsActive} onChange={(e) => setEditIsActive(e.target.checked)} />
+                <span>Active</span>
               </label>
             </div>
-
-            <div className="flex gap-2 pt-2">
-              <button
-                onClick={() => setEditingUser(null)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-semibold"
-              >
-                ပယ်ဖျက်မည်
+            <div className="flex gap-2">
+              <button onClick={() => setEditingUser(null)} className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold">
+                Cancel
               </button>
-              <button
-                onClick={handleSaveUserEdit}
-                className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold"
-              >
-                သိမ်းဆည်းမည်
+              <button onClick={handleSaveUserEdit} className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold">
+                Save
               </button>
             </div>
           </div>
@@ -910,6 +1467,16 @@ export default function KMMRVPNApp() {
         >
           <Server className="w-5 h-5" />
           <span>ဆာဗာများ</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab("packages")}
+          className={`flex flex-col items-center gap-1 text-xs font-medium ${
+            activeTab === "packages" ? "text-[#2aa8ff]" : "text-slate-400"
+          }`}
+        >
+          <Package className="w-5 h-5" />
+          <span>ပက်ကေ့ချ်များ</span>
         </button>
 
         {isAdmin && (
