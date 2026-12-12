@@ -38,6 +38,7 @@ import {
   UserPlus,
   CheckCircle2,
   Link as LinkIcon,
+  CalendarPlus,
 } from "lucide-react";
 
 interface ServerItem {
@@ -84,22 +85,39 @@ function generateRandomToken() {
   return res;
 }
 
-function parseKeyInfo(rawKey: string) {
+// Extract flag emojis, auto-format # tag to "[Flag] Join Telegram @kmmrvpn [Flag]", and parse info
+function formatAndParseKey(rawKey: string) {
   const trimmed = rawKey.trim();
   const category: "outline" | "v2ray" = trimmed.startsWith("ss://")
     ? "outline"
     : "v2ray";
-  let tag = "";
-  if (trimmed.includes("#")) {
+
+  const hashIndex = trimmed.indexOf("#");
+  const baseUri = hashIndex !== -1 ? trimmed.slice(0, hashIndex) : trimmed;
+  let decodedTag = "";
+
+  if (hashIndex !== -1) {
+    const rawFragment = trimmed.slice(hashIndex + 1);
     try {
-      tag = decodeURIComponent(trimmed.split("#")[1]);
+      decodedTag = decodeURIComponent(rawFragment);
     } catch {
-      tag = trimmed.split("#")[1];
+      decodedTag = rawFragment;
     }
   }
 
-  const flagMatch = tag.match(/[\uD83C][\uDDE6-\uDDFF][\uD83C][\uDDE6-\uDDFF]/);
-  const flag = flagMatch ? flagMatch[0] : "🇸🇬";
+  // Extract all regional indicator flag emojis (e.g., 🇰🇷, 🇸🇬)
+  const flags = decodedTag.match(/[\uD83C][\uDDE6-\uDDFF][\uD83C][\uDDE6-\uDDFF]/g) || [];
+  const primaryFlag = flags[0] || "🇸🇬";
+
+  // Build new tag keeping flags if present
+  let newLabel = "Join Telegram @kmmrvpn";
+  if (flags.length >= 2) {
+    newLabel = `${flags[0]} Join Telegram @kmmrvpn ${flags[flags.length - 1]}`;
+  } else if (flags.length === 1) {
+    newLabel = `${flags[0]} Join Telegram @kmmrvpn ${flags[0]}`;
+  }
+
+  const formattedKey = `${baseUri}#${encodeURIComponent(newLabel)}`;
 
   const flagMap: Record<string, string> = {
     "🇸🇬": "Singapore",
@@ -116,8 +134,8 @@ function parseKeyInfo(rawKey: string) {
     "🇳🇱": "Netherlands",
   };
 
-  const country = flagMap[flag] || "Global Server";
-  return { category, flag, country };
+  const country = flagMap[primaryFlag] || "Global Server";
+  return { formattedKey, category, flag: primaryFlag, country };
 }
 
 export default function KMMRVPNApp() {
@@ -144,6 +162,7 @@ export default function KMMRVPNApp() {
   // Admin Sub-tabs & States
   const [adminSection, setAdminSection] = useState<"servers" | "users" | "packages" | "broadcast" | "settings">("servers");
   const [adminServerFilter, setAdminServerFilter] = useState<string>("all");
+  const [adminUserCategory, setAdminUserCategory] = useState<"all" | "vip" | "trial">("all");
 
   // Add/Edit Server
   const [editingServer, setEditingServer] = useState<ServerItem | null>(null);
@@ -159,7 +178,7 @@ export default function KMMRVPNApp() {
   const [userSearch, setUserSearch] = useState("");
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [editName, setEditName] = useState("");
-  const [editExpireDate, setEditExpireDate] = useState("");
+  const [editExpireTimestamp, setEditExpireTimestamp] = useState<number>(Date.now());
   const [editIsPremium, setEditIsPremium] = useState(false);
   const [editIsActive, setEditIsActive] = useState(true);
 
@@ -204,7 +223,7 @@ export default function KMMRVPNApp() {
     }
   }, []);
 
-  // 2. Load System Settings (Admin list, Channel Invite Link & Support username)
+  // 2. Load System Settings
   useEffect(() => {
     const sysRef = doc(db, "settings", "global");
     const unsub = onSnapshot(sysRef, async (snap) => {
@@ -260,7 +279,7 @@ export default function KMMRVPNApp() {
     }
   }, [tgUser, isTelegramEnv, adminIds]);
 
-  // 4. Load or Create User Profile
+  // 4. Auto-Create New User with Unique Access Key Token
   useEffect(() => {
     if (!tgUser || !isTelegramEnv) return;
     const userRef = doc(db, "users", tgUser.id);
@@ -275,6 +294,7 @@ export default function KMMRVPNApp() {
         setUserProfile(data);
       } else {
         const defaultExpire = Date.now() + 3 * 24 * 60 * 60 * 1000;
+        const autoToken = generateRandomToken();
         const newProfile: UserProfile = {
           tgId: tgUser.id,
           name: tgUser.name,
@@ -282,7 +302,7 @@ export default function KMMRVPNApp() {
           isPremium: adminIds.includes(tgUser.id),
           isActive: true,
           expireAt: defaultExpire,
-          accessKeyToken: generateRandomToken(),
+          accessKeyToken: autoToken,
           keyResetHistory: [],
         };
         await setDoc(userRef, newProfile);
@@ -343,7 +363,6 @@ export default function KMMRVPNApp() {
     return () => unsub();
   }, [isAdmin]);
 
-  // BLOCK DIRECT BROWSER ACCESS
   if (isTelegramEnv === null) {
     return <div className="min-h-screen bg-[#0b1120] flex items-center justify-center text-cyan-400">Loading...</div>;
   }
@@ -362,7 +381,6 @@ export default function KMMRVPNApp() {
     );
   }
 
-  // BLOCK IF NOT SUBSCRIBED TO TELEGRAM CHANNEL
   if (isSubscribed === false) {
     const handleJoinChannel = () => {
       const tg = (window as any).Telegram?.WebApp;
@@ -430,7 +448,7 @@ export default function KMMRVPNApp() {
   const resetsRemaining = Math.max(0, 3 - recentResets.length);
 
   const handleRegenerateKey = async () => {
-    if (!tgUser || !userProfile) return;
+    if (!tgUser || !userProfile || isExpired) return;
     if (resetsRemaining <= 0) {
       alert("တစ်ပတ်အတွင်း Key အသစ်ထုတ်ယူခွင့် (၃) ကြိမ် ပြည့်သွားပါပြီ။");
       return;
@@ -502,30 +520,33 @@ export default function KMMRVPNApp() {
     }
   };
 
-  // Admin Server Handlers
+  // Admin Server Handlers (Auto-rewrite # fragment keeping flags)
   const handleKeyPasteAutoFill = (val: string) => {
-    setNewKeyInput(val);
     if (val.startsWith("ss://") || val.startsWith("vless://") || val.startsWith("vmess://")) {
-      const parsed = parseKeyInfo(val);
+      const parsed = formatAndParseKey(val);
+      setNewKeyInput(parsed.formattedKey);
       setNewServerCategory(parsed.category);
       setNewServerFlag(parsed.flag);
       setNewServerCountry(parsed.country);
       if (!newServerName) {
         setNewServerName(`${parsed.country} #${Math.floor(100 + Math.random() * 900)}`);
       }
+    } else {
+      setNewKeyInput(val);
     }
   };
 
   const handleSaveServer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newKeyInput.trim()) return;
+    const parsed = formatAndParseKey(newKeyInput);
     const payload = {
       name: newServerName.trim(),
       country: newServerCountry.trim(),
       flag: newServerFlag.trim(),
       category: newServerCategory,
       tier: newServerTier,
-      key: newKeyInput.trim(),
+      key: parsed.formattedKey,
       ping: Number(newServerPing) || 80,
     };
 
@@ -621,27 +642,36 @@ export default function KMMRVPNApp() {
     alert("Channel Link နှင့် Admin Username ကို သိမ်းဆည်းပြီးပါပြီ!");
   };
 
-  // Admin User Edit
+  // Admin User Edit & Quick Extend
   const openEditUserModal = (u: UserProfile) => {
     setEditingUser(u);
     setEditName(u.name);
     setEditIsPremium(u.isPremium);
     setEditIsActive(u.isActive);
-    const d = new Date(u.expireAt || Date.now());
-    setEditExpireDate(d.toISOString().split("T")[0]);
+    setEditExpireTimestamp(u.expireAt || Date.now());
+  };
+
+  const handleQuickAddDays = (daysToAdd: number) => {
+    // If already expired, add days starting from now; if still active, add onto remaining expiry
+    const baseTime = editExpireTimestamp > Date.now() ? editExpireTimestamp : Date.now();
+    const updatedTime = baseTime + daysToAdd * 24 * 60 * 60 * 1000;
+    setEditExpireTimestamp(updatedTime);
+    setEditIsActive(true);
+    if (daysToAdd >= 7) {
+      setEditIsPremium(true);
+    }
   };
 
   const handleSaveUserEdit = async () => {
     if (!editingUser) return;
-    const newExpireTimestamp = new Date(editExpireDate + "T23:59:59").getTime();
     await updateDoc(doc(db, "users", editingUser.tgId), {
       name: editName,
       isPremium: editIsPremium,
       isActive: editIsActive,
-      expireAt: newExpireTimestamp,
+      expireAt: editExpireTimestamp,
     });
     setEditingUser(null);
-    alert("User အချက်အလက် ပြင်ဆင်ပြီးပါပြီ!");
+    alert("User အချက်အလက်နှင့် သက်တမ်းကို ပြင်ဆင်ပြီးပါပြီ!");
   };
 
   const groupedByCountry = filteredServers.reduce((acc, srv) => {
@@ -655,6 +685,19 @@ export default function KMMRVPNApp() {
     if (adminServerFilter === "premium" || adminServerFilter === "trial") return s.tier === adminServerFilter;
     if (adminServerFilter === "outline" || adminServerFilter === "v2ray") return s.category === adminServerFilter;
     return s.country === adminServerFilter;
+  });
+
+  const vipCount = allUsers.filter((u) => u.isPremium).length;
+  const trialCount = allUsers.filter((u) => !u.isPremium).length;
+
+  const filteredAdminUsers = allUsers.filter((u) => {
+    const matchesSearch =
+      u.name.toLowerCase().includes(userSearch.toLowerCase()) ||
+      u.tgId.includes(userSearch);
+    if (!matchesSearch) return false;
+    if (adminUserCategory === "vip") return u.isPremium;
+    if (adminUserCategory === "trial") return !u.isPremium;
+    return true;
   });
 
   const selectedPkg = packages.find((p) => p.id === selectedPkgId) || packages[0];
@@ -808,22 +851,34 @@ export default function KMMRVPNApp() {
               </p>
               <button
                 onClick={handleRegenerateKey}
-                className="flex items-center gap-1 text-[11px] text-amber-400 hover:text-amber-300 font-medium"
+                disabled={isExpired || resetsRemaining <= 0}
+                className={`flex items-center gap-1 text-[11px] font-medium ${
+                  isExpired || resetsRemaining <= 0
+                    ? "text-slate-600 cursor-not-allowed opacity-60"
+                    : "text-amber-400 hover:text-amber-300"
+                }`}
               >
                 <RefreshCw className="w-3 h-3" />
-                <span>Key အသစ်ထုတ်မည် ({resetsRemaining}/3 ကျန်)</span>
+                <span>
+                  {isExpired
+                    ? "Key အသစ်ထုတ်မည် (ပိတ်ထားသည်)"
+                    : `Key အသစ်ထုတ်မည် (${resetsRemaining}/3 ကျန်)`}
+                </span>
               </button>
             </div>
 
             <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
               {isExpired ? (
-                <div className="bg-rose-500/10 border border-rose-500/30 p-3.5 rounded-xl text-center">
+                <div className="bg-rose-500/10 border border-rose-500/30 p-3.5 rounded-xl text-center space-y-2">
                   <p className="text-xs text-rose-400 font-semibold">
                     ⛔ သက်တမ်းကုန်ဆုံးသွားပါသဖြင့် သင့် Key ကို ယာယီပိတ်ထားပါသည်။
                   </p>
+                  <code className="block text-[11px] text-rose-300/80 font-mono bg-black/40 py-1.5 px-2 rounded">
+                    {`{"error":"Invalid or revoked key"}`}
+                  </code>
                   <button
                     onClick={() => setActiveTab("packages")}
-                    className="mt-2 px-4 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-bold"
+                    className="mt-1 px-4 py-2 rounded-lg bg-rose-500 text-white text-xs font-bold"
                   >
                     သက်တမ်းပြန်တိုးရန်
                   </button>
@@ -1105,7 +1160,7 @@ export default function KMMRVPNApp() {
                   rows={2}
                   value={newKeyInput}
                   onChange={(e) => handleKeyPasteAutoFill(e.target.value)}
-                  placeholder="ss://... သို့မဟုတ် vless://..."
+                  placeholder="ss://... သို့မဟုတ် vless://... (Paste ချလိုက်ပါက # Tag ကို Auto ပြင်ပေးပါမည်)"
                   className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs font-mono text-white"
                   required
                 />
@@ -1155,7 +1210,7 @@ export default function KMMRVPNApp() {
                   type="text"
                   value={newServerName}
                   onChange={(e) => setNewServerName(e.target.value)}
-                  placeholder="Server Name (e.g. Singapore #1)"
+                  placeholder="Server Name (e.g. South Korea #1)"
                   className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
                   required
                 />
@@ -1204,7 +1259,7 @@ export default function KMMRVPNApp() {
                         <span className="text-[10px] text-amber-400 uppercase">[{srv.tier}]</span>{" "}
                         <span className="text-[10px] text-cyan-400 uppercase">[{srv.category}]</span>
                       </p>
-                      <p className="text-[10px] text-slate-400 truncate mt-0.5">{srv.key}</p>
+                      <p className="text-[10px] text-slate-400 truncate mt-0.5">{decodeURIComponent(srv.key)}</p>
                     </div>
                     <div className="flex items-center gap-1 ml-2">
                       <button onClick={() => startEditServer(srv)} className="p-2 text-cyan-400 hover:bg-slate-800 rounded-lg">
@@ -1220,9 +1275,37 @@ export default function KMMRVPNApp() {
             </div>
           )}
 
-          {/* 2. USERS MANAGEMENT */}
+          {/* 2. USERS MANAGEMENT (VIP vs Free Trial Categories) */}
           {adminSection === "users" && (
             <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+              {/* Category Filter Pills */}
+              <div className="grid grid-cols-3 gap-1.5 bg-[#0b1120] p-1 rounded-xl border border-slate-800">
+                <button
+                  onClick={() => setAdminUserCategory("all")}
+                  className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
+                    adminUserCategory === "all" ? "bg-cyan-500 text-slate-950" : "text-slate-400"
+                  }`}
+                >
+                  All ({allUsers.length})
+                </button>
+                <button
+                  onClick={() => setAdminUserCategory("vip")}
+                  className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
+                    adminUserCategory === "vip" ? "bg-amber-400 text-slate-950" : "text-slate-400"
+                  }`}
+                >
+                  VIP Users ({vipCount})
+                </button>
+                <button
+                  onClick={() => setAdminUserCategory("trial")}
+                  className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
+                    adminUserCategory === "trial" ? "bg-sky-400 text-slate-950" : "text-slate-400"
+                  }`}
+                >
+                  Free Trial ({trialCount})
+                </button>
+              </div>
+
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
@@ -1233,25 +1316,39 @@ export default function KMMRVPNApp() {
                   className="w-full bg-[#0b1120] border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white"
                 />
               </div>
+
               <div className="space-y-2 max-h-96 overflow-y-auto">
-                {allUsers
-                  .filter((u) => u.name.toLowerCase().includes(userSearch.toLowerCase()) || u.tgId.includes(userSearch))
-                  .map((u) => (
+                {filteredAdminUsers.map((u) => {
+                  const uExpired = u.expireAt < Date.now() || !u.isActive;
+                  return (
                     <div key={u.tgId} className="bg-[#0b1120] p-3 rounded-xl border border-slate-800 flex items-center justify-between">
                       <div>
-                        <p className="text-xs font-bold">
-                          {u.name} {u.isPremium && <span className="text-amber-400">(VIP)</span>}
+                        <p className="text-xs font-bold flex items-center gap-1.5">
+                          <span>{u.name}</span>
+                          {u.isPremium ? (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 font-bold">
+                              VIP
+                            </span>
+                          ) : (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400 font-bold">
+                              TRIAL
+                            </span>
+                          )}
                         </p>
-                        <p className="text-[10px] text-slate-400">ID: {u.tgId}</p>
-                        <p className={`text-[10px] ${u.expireAt < Date.now() ? "text-rose-400" : "text-emerald-400"}`}>
-                          Exp: {new Date(u.expireAt).toLocaleDateString("en-GB")}
+                        <p className="text-[10px] text-slate-400 mt-0.5">ID: {u.tgId}</p>
+                        <p className={`text-[10px] ${uExpired ? "text-rose-400" : "text-emerald-400"}`}>
+                          Exp: {new Date(u.expireAt).toLocaleDateString("en-GB")} {uExpired && "(Expired)"}
                         </p>
                       </div>
-                      <button onClick={() => openEditUserModal(u)} className="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-400 text-xs font-bold">
+                      <button
+                        onClick={() => openEditUserModal(u)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-400 text-xs font-bold"
+                      >
                         Edit
                       </button>
                     </div>
-                  ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1469,39 +1566,100 @@ export default function KMMRVPNApp() {
         </div>
       )}
 
-      {/* User Edit Modal */}
+      {/* User Edit Modal with Quick +Days Extend */}
       {editingUser && (
         <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
           <div className="bg-[#151e32] border border-slate-700 rounded-2xl p-5 w-full max-w-sm space-y-4">
             <h3 className="font-bold text-base">User ပြင်ဆင်ရန် ({editingUser.tgId})</h3>
-            <input
-              type="text"
-              value={editName}
-              onChange={(e) => setEditName(e.target.value)}
-              className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
-            />
-            <input
-              type="date"
-              value={editExpireDate}
-              onChange={(e) => setEditExpireDate(e.target.value)}
-              className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
-            />
-            <div className="flex items-center justify-between text-xs">
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={editIsPremium} onChange={(e) => setEditIsPremium(e.target.checked)} />
-                <span>VIP Member</span>
+
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">အမည် (Name)</label>
+              <input
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs text-slate-400">သက်တမ်းကုန်မည့်ရက် (Expire Date)</label>
+                <span className="text-xs font-bold text-cyan-400">
+                  {new Date(editExpireTimestamp).toLocaleDateString("en-GB", {
+                    day: "numeric",
+                    month: "short",
+                    year: "numeric",
+                  })}
+                </span>
+              </div>
+
+              <input
+                type="date"
+                value={new Date(editExpireTimestamp).toISOString().split("T")[0]}
+                onChange={(e) =>
+                  setEditExpireTimestamp(new Date(e.target.value + "T23:59:59").getTime())
+                }
+                className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white mb-2.5"
+              />
+
+              {/* Quick Extend Buttons */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] text-slate-400 flex items-center gap-1">
+                  <CalendarPlus className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>သက်တမ်း အလွယ်တကူ ထပ်တိုးရန် (Quick Add):</span>
+                </p>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[
+                    { label: "+7 ရက်", days: 7 },
+                    { label: "+30 ရက်", days: 30 },
+                    { label: "+60 ရက်", days: 60 },
+                    { label: "+90 ရက်", days: 90 },
+                  ].map((btn) => (
+                    <button
+                      key={btn.days}
+                      type="button"
+                      onClick={() => handleQuickAddDays(btn.days)}
+                      className="py-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold text-[11px] transition"
+                    >
+                      {btn.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editIsPremium}
+                  onChange={(e) => setEditIsPremium(e.target.checked)}
+                />
+                <span className="font-semibold text-amber-400">VIP Member</span>
               </label>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={editIsActive} onChange={(e) => setEditIsActive(e.target.checked)} />
-                <span>Active</span>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editIsActive}
+                  onChange={(e) => setEditIsActive(e.target.checked)}
+                />
+                <span className="font-semibold text-emerald-400">Account Active</span>
               </label>
             </div>
-            <div className="flex gap-2">
-              <button onClick={() => setEditingUser(null)} className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold">
+
+            <div className="flex gap-2 pt-1">
+              <button
+                onClick={() => setEditingUser(null)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold"
+              >
                 Cancel
               </button>
-              <button onClick={handleSaveUserEdit} className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold">
-                Save
+              <button
+                onClick={handleSaveUserEdit}
+                className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold"
+              >
+                Save Changes
               </button>
             </div>
           </div>
