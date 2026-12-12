@@ -3,10 +3,11 @@ import { adminDb } from "@/lib/firebaseAdmin";
 
 export async function GET(
   request: Request,
-  { params }: { params: { token: string } }
+  { params }: { params: Promise<{ token: string }> }
 ) {
   try {
-    const token = params.token;
+    const { token } = await params;
+
     const usersSnap = await adminDb
       .collection("users")
       .where("accessKeyToken", "==", token)
@@ -14,68 +15,94 @@ export async function GET(
       .get();
 
     if (usersSnap.empty) {
-      return NextResponse.json({ error: "Invalid or revoked key" }, { status: 404 });
-    }
-
-    const userData = usersSnap.docs[0].data();
-    const now = Date.now();
-
-    // Expired or Inactive -> Hide/Block Key
-    if (!userData.isActive || (userData.expireAt && userData.expireAt < now)) {
       return NextResponse.json(
-        { error: "Subscription expired. Key suspended." },
+        { error: "Invalid or revoked key" },
         { status: 403 }
       );
     }
 
-    let serverId = userData.selectedOutlineServerId;
-    let serverDoc = serverId
-      ? await adminDb.collection("servers").doc(serverId).get()
-      : null;
+    const userData = usersSnap.docs[0].data();
+    const isExpired =
+      !userData.isActive || Number(userData.expireAt || 0) < Date.now();
 
-    // Verify tier permission (Free user cannot use premium server)
-    if (serverDoc && serverDoc.exists) {
-      const sData = serverDoc.data()!;
-      if (sData.tier === "premium" && !userData.isPremium) {
-        serverDoc = null; // Force fallback to trial server
+    if (isExpired) {
+      return NextResponse.json(
+        { error: "Invalid or revoked key" },
+        { status: 403 }
+      );
+    }
+
+    let selectedServerId = userData.selectedOutlineServerId;
+    let rawKey = "";
+
+    if (selectedServerId) {
+      const serverDoc = await adminDb.collection("servers").doc(selectedServerId).get();
+      if (serverDoc.exists) {
+        const sData = serverDoc.data();
+        if (userData.isPremium || sData?.tier === "trial") {
+          rawKey = sData?.key || "";
+        }
       }
     }
 
-    if (!serverDoc || !serverDoc.exists) {
-      let q = adminDb
+    if (!rawKey) {
+      const serversSnap = await adminDb
         .collection("servers")
-        .where("category", "==", "outline");
-      if (!userData.isPremium) {
-        q = q.where("tier", "==", "trial");
-      }
-      const fallbackSnap = await q.limit(1).get();
-      if (fallbackSnap.empty) {
-        return NextResponse.json({ error: "No available servers" }, { status: 404 });
-      }
-      serverDoc = fallbackSnap.docs[0];
+        .where("category", "==", "outline")
+        .get();
+
+      serversSnap.forEach((doc) => {
+        if (rawKey) return;
+        const s = doc.data();
+        if (userData.isPremium || s.tier === "trial") {
+          rawKey = s.key;
+        }
+      });
     }
 
-    const serverData = serverDoc.data()!;
-    const rawKey: string = serverData.key.trim();
+    if (!rawKey || !rawKey.startsWith("ss://")) {
+      return NextResponse.json(
+        { error: "No available Outline server" },
+        { status: 404 }
+      );
+    }
 
-    const withoutPrefix = rawKey.replace("ss://", "");
+    const withoutPrefix = rawKey.slice(5);
     const [mainPart] = withoutPrefix.split("#");
-    const [encodedUserInfo, hostPort] = mainPart.split("@");
-    const [server, portStr] = hostPort.split(":");
+    const [credentialsPart, serverPart] = mainPart.split("@");
 
-    const decoded = Buffer.from(decodeURIComponent(encodedUserInfo), "base64").toString("utf-8");
-    const colonIndex = decoded.indexOf(":");
-    const method = decoded.substring(0, colonIndex);
-    const password = decoded.substring(colonIndex + 1);
+    if (!credentialsPart || !serverPart) {
+      return NextResponse.json(
+        { error: "Invalid Shadowsocks key format" },
+        { status: 400 }
+      );
+    }
 
-    return NextResponse.json({
-      server,
-      server_port: parseInt(portStr, 10),
-      password,
-      method,
-    });
+    const [host, portStr] = serverPart.split(":");
+    const port = parseInt(portStr, 10);
+
+    let decodedCreds = credentialsPart;
+    try {
+      decodedCreds = Buffer.from(credentialsPart, "base64").toString("utf-8");
+    } catch {
+      // Plain text fallback
+    }
+
+    const colonIndex = decodedCreds.indexOf(":");
+    const method = decodedCreds.slice(0, colonIndex);
+    const password = decodedCreds.slice(colonIndex + 1);
+
+    return NextResponse.json(
+      {
+        server: host,
+        server_port: port,
+        password: password,
+        method: method,
+      },
+      { status: 200 }
+    );
   } catch (error) {
-    console.error("Outline API Error:", error);
+    console.error("Outline Sub Error:", error);
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
   }
 }
