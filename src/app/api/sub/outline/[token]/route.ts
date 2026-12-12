@@ -35,29 +35,32 @@ export async function GET(
     let selectedServerId = userData.selectedOutlineServerId;
     let rawKey = "";
 
+    // 1. User ကိုယ်တိုင် ရွေးချယ်ထားသော Server ရှိပါက စစ်ဆေးခြင်း
     if (selectedServerId) {
       const serverDoc = await adminDb.collection("servers").doc(selectedServerId).get();
       if (serverDoc.exists) {
         const sData = serverDoc.data();
-        if (userData.isPremium || sData?.tier === "trial") {
+        if (
+          sData?.category === "outline" &&
+          (userData.isPremium || sData?.tier === "trial")
+        ) {
           rawKey = sData?.key || "";
         }
       }
     }
 
+    // 2. Server မရွေးရသေးပါက Default အဖြစ် Free Trial Server ကိုသာ အလိုအလျောက် ယူခြင်း
     if (!rawKey) {
-      const serversSnap = await adminDb
+      const trialSnap = await adminDb
         .collection("servers")
         .where("category", "==", "outline")
+        .where("tier", "==", "trial")
+        .limit(1)
         .get();
 
-      serversSnap.forEach((doc) => {
-        if (rawKey) return;
-        const s = doc.data();
-        if (userData.isPremium || s.tier === "trial") {
-          rawKey = s.key;
-        }
-      });
+      if (!trialSnap.empty) {
+        rawKey = trialSnap.docs[0].data().key || "";
+      }
     }
 
     if (!rawKey || !rawKey.startsWith("ss://")) {
