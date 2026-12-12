@@ -24,14 +24,11 @@ import {
   Check,
   Share2,
   Settings,
-  Plus,
   Trash2,
   Edit3,
   ChevronDown,
   ChevronUp,
   Search,
-  Calendar,
-  UserCheck,
   ExternalLink,
   Crown,
   RefreshCw,
@@ -40,6 +37,7 @@ import {
   Send,
   UserPlus,
   CheckCircle2,
+  Link as LinkIcon,
 } from "lucide-react";
 
 interface ServerItem {
@@ -76,7 +74,6 @@ interface UserProfile {
 }
 
 const SUPER_ADMIN_ID = process.env.NEXT_PUBLIC_ADMIN_TG_ID || "8856358014";
-const CHANNEL_INVITE_LINK = "https://t.me/kmmrvpn"; // Replace with your exact public/private invite link if needed
 
 function generateRandomToken() {
   const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -137,6 +134,7 @@ export default function KMMRVPNApp() {
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [adminIds, setAdminIds] = useState<string[]>([SUPER_ADMIN_ID]);
   const [adminUsername, setAdminUsername] = useState("Farah_VPN");
+  const [channelLink, setChannelLink] = useState("https://t.me/Farah_VPN");
 
   const [copied, setCopied] = useState(false);
   const [expandedCountry, setExpandedCountry] = useState<string | null>(null);
@@ -144,7 +142,7 @@ export default function KMMRVPNApp() {
   const [selectedPkgId, setSelectedPkgId] = useState<string>("");
 
   // Admin Sub-tabs & States
-  const [adminSection, setAdminSection] = useState<"servers" | "users" | "packages" | "broadcast" | "admins">("servers");
+  const [adminSection, setAdminSection] = useState<"servers" | "users" | "packages" | "broadcast" | "settings">("servers");
   const [adminServerFilter, setAdminServerFilter] = useState<string>("all");
 
   // Add/Edit Server
@@ -178,8 +176,10 @@ export default function KMMRVPNApp() {
   const [msgBtnUrl, setMsgBtnUrl] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
 
-  // Admins Management
+  // Global Settings & Admins Management
   const [newAdminIdInput, setNewAdminIdInput] = useState("");
+  const [editChannelLinkInput, setEditChannelLinkInput] = useState("");
+  const [editAdminUserInput, setEditAdminUserInput] = useState("");
 
   const isAdmin = tgUser ? adminIds.includes(tgUser.id) : false;
 
@@ -204,7 +204,7 @@ export default function KMMRVPNApp() {
     }
   }, []);
 
-  // 2. Load System Settings (Admin list & Support username)
+  // 2. Load System Settings (Admin list, Channel Invite Link & Support username)
   useEffect(() => {
     const sysRef = doc(db, "settings", "global");
     const unsub = onSnapshot(sysRef, async (snap) => {
@@ -213,11 +213,19 @@ export default function KMMRVPNApp() {
         const list = data.adminIds || [SUPER_ADMIN_ID];
         if (!list.includes(SUPER_ADMIN_ID)) list.push(SUPER_ADMIN_ID);
         setAdminIds(list);
-        if (data.adminUsername) setAdminUsername(data.adminUsername);
+        if (data.adminUsername) {
+          setAdminUsername(data.adminUsername);
+          setEditAdminUserInput(data.adminUsername);
+        }
+        if (data.channelLink) {
+          setChannelLink(data.channelLink);
+          setEditChannelLinkInput(data.channelLink);
+        }
       } else {
         await setDoc(sysRef, {
           adminIds: [SUPER_ADMIN_ID],
           adminUsername: "Farah_VPN",
+          channelLink: "https://t.me/Farah_VPN",
         });
       }
     });
@@ -266,7 +274,7 @@ export default function KMMRVPNApp() {
         }
         setUserProfile(data);
       } else {
-        const defaultExpire = Date.now() + 3 * 24 * 60 * 60 * 1000; // 3 days free trial
+        const defaultExpire = Date.now() + 3 * 24 * 60 * 60 * 1000;
         const newProfile: UserProfile = {
           tgId: tgUser.id,
           name: tgUser.name,
@@ -299,7 +307,7 @@ export default function KMMRVPNApp() {
     return () => unsub();
   }, [isTelegramEnv]);
 
-  // 6. Load Packages (Seed defaults if empty)
+  // 6. Load Packages
   useEffect(() => {
     if (!isTelegramEnv) return;
     const unsub = onSnapshot(collection(db, "packages"), async (snapshot) => {
@@ -356,6 +364,15 @@ export default function KMMRVPNApp() {
 
   // BLOCK IF NOT SUBSCRIBED TO TELEGRAM CHANNEL
   if (isSubscribed === false) {
+    const handleJoinChannel = () => {
+      const tg = (window as any).Telegram?.WebApp;
+      if (tg && tg.openTelegramLink && channelLink.includes("t.me")) {
+        tg.openTelegramLink(channelLink);
+      } else {
+        window.open(channelLink, "_blank");
+      }
+    };
+
     return (
       <div className="min-h-screen bg-[#0b1120] text-white flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
         <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center mb-4">
@@ -366,15 +383,13 @@ export default function KMMRVPNApp() {
           Free VPN အသုံးပြုနိုင်ရန် ကျွန်ုပ်တို့၏ Official Telegram Channel ကို အရင်ဆုံး Subscribe (Join) ပြုလုပ်ပေးပါ။
         </p>
         <div className="w-full space-y-3 mt-6">
-          <a
-            href={`https://t.me/c/5731669949/1`}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            onClick={handleJoinChannel}
             className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2"
           >
             <span>1. Channel သို့ Join ပြုလုပ်ရန်</span>
             <ExternalLink className="w-4 h-4" />
-          </a>
+          </button>
           <button
             onClick={() => tgUser && verifyChannelSubscription(tgUser.id)}
             disabled={checkingSub}
@@ -410,7 +425,6 @@ export default function KMMRVPNApp() {
       ? `ssconf://${domain}/api/sub/outline/${token}#K-MMR-VPN`
       : `https://${domain}/api/sub/v2ray/${token}`;
 
-  // Regenerate Key (Max 3 times per 7 days)
   const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const recentResets = (userProfile?.keyResetHistory || []).filter((ts) => ts > oneWeekAgo);
   const resetsRemaining = Math.max(0, 3 - recentResets.length);
@@ -458,7 +472,6 @@ export default function KMMRVPNApp() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Fix ERR_UNKNOWN_URL_SCHEME in Telegram WebApp
   const handleOpenOutlineApp = () => {
     if (isExpired) {
       alert("သက်တမ်းကုန်ဆုံးနေပါသဖြင့် Key အသုံးပြု၍ မရပါ။");
@@ -473,7 +486,7 @@ export default function KMMRVPNApp() {
       try {
         tg.openLink(dynamicKey);
       } catch {
-        // Fallback already copied to clipboard
+        // Fallback already copied
       }
     }
     alert("✅ Key ကို Copy ကူးပြီးပါပြီ!\n\nOutline App ကို ဖွင့်လိုက်ပါက Auto Detect ပေါ်လာပါမည် (သို့မဟုတ် '+' နှိပ်ပြီး Paste ချ၍ Add လုပ်ပါ)။");
@@ -596,6 +609,16 @@ export default function KMMRVPNApp() {
     } finally {
       setSendingMsg(false);
     }
+  };
+
+  // Admin Global Settings Save
+  const handleSaveGlobalSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await updateDoc(doc(db, "settings", "global"), {
+      channelLink: editChannelLinkInput.trim(),
+      adminUsername: editAdminUserInput.trim().replace("@", ""),
+    });
+    alert("Channel Link နှင့် Admin Username ကို သိမ်းဆည်းပြီးပါပြီ!");
   };
 
   // Admin User Edit
@@ -969,7 +992,7 @@ export default function KMMRVPNApp() {
         </div>
       )}
 
-      {/* TAB 3: PACKAGES (Matches User Screenshot) */}
+      {/* TAB 3: PACKAGES */}
       {activeTab === "packages" && (
         <div className="px-5 mt-4 space-y-4">
           <h2 className="text-xl font-bold">ပက်ကေ့ချ်များ</h2>
@@ -1055,7 +1078,7 @@ export default function KMMRVPNApp() {
               { id: "users", label: "Users" },
               { id: "packages", label: "Packages" },
               { id: "broadcast", label: "Bot Msg" },
-              { id: "admins", label: "Admins" },
+              { id: "settings", label: "Links & Admins" },
             ].map((item) => (
               <button
                 key={item.id}
@@ -1352,56 +1375,94 @@ export default function KMMRVPNApp() {
             </form>
           )}
 
-          {/* 5. MANAGE ADMINS */}
-          {adminSection === "admins" && (
-            <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
-              <h3 className="font-bold text-sm flex items-center gap-2">
-                <UserPlus className="w-4 h-4 text-cyan-400" />
-                <span>Admin အသစ်ထပ်တိုးရန်</span>
-              </h3>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={newAdminIdInput}
-                  onChange={(e) => setNewAdminIdInput(e.target.value)}
-                  placeholder="Telegram User ID ထည့်ပါ"
-                  className="flex-1 bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
-                />
-                <button
-                  onClick={async () => {
-                    if (!newAdminIdInput.trim()) return;
-                    await updateDoc(doc(db, "settings", "global"), {
-                      adminIds: arrayUnion(newAdminIdInput.trim()),
-                    });
-                    setNewAdminIdInput("");
-                    alert("Admin အသစ် ထည့်သွင်းပြီးပါပြီ!");
-                  }}
-                  className="px-4 py-2 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
-                >
-                  Add
+          {/* 5. LINKS & MANAGE ADMINS */}
+          {adminSection === "settings" && (
+            <div className="space-y-4">
+              <form onSubmit={handleSaveGlobalSettings} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+                <h3 className="font-bold text-sm flex items-center gap-2">
+                  <LinkIcon className="w-4 h-4 text-cyan-400" />
+                  <span>Channel Link & Admin Contact ပြင်ဆင်ရန်</span>
+                </h3>
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">
+                    Telegram Channel Invite Link (Join ရန် Link အစစ်)
+                  </label>
+                  <input
+                    type="url"
+                    value={editChannelLinkInput}
+                    onChange={(e) => setEditChannelLinkInput(e.target.value)}
+                    placeholder="https://t.me/+AbCdEfGhIjK..."
+                    className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">
+                    Admin Support Username (@ မပါဘဲ ရေးပါ)
+                  </label>
+                  <input
+                    type="text"
+                    value={editAdminUserInput}
+                    onChange={(e) => setEditAdminUserInput(e.target.value)}
+                    placeholder="Farah_VPN"
+                    className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                    required
+                  />
+                </div>
+                <button type="submit" className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs">
+                  Save Settings
                 </button>
-              </div>
+              </form>
 
-              <div className="space-y-2 pt-2">
-                {adminIds.map((id) => (
-                  <div key={id} className="flex items-center justify-between bg-[#0b1120] p-2.5 rounded-xl border border-slate-800">
-                    <span className="text-xs font-mono">
-                      ID: {id} {id === SUPER_ADMIN_ID && "(Owner)"}
-                    </span>
-                    {id !== SUPER_ADMIN_ID && (
-                      <button
-                        onClick={() =>
-                          updateDoc(doc(db, "settings", "global"), {
-                            adminIds: arrayRemove(id),
-                          })
-                        }
-                        className="text-rose-400 text-xs"
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </div>
-                ))}
+              <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+                <h3 className="font-bold text-sm flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-cyan-400" />
+                  <span>Admin အသစ်ထပ်တိုးရန်</span>
+                </h3>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newAdminIdInput}
+                    onChange={(e) => setNewAdminIdInput(e.target.value)}
+                    placeholder="Telegram User ID ထည့်ပါ"
+                    className="flex-1 bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                  />
+                  <button
+                    onClick={async () => {
+                      if (!newAdminIdInput.trim()) return;
+                      await updateDoc(doc(db, "settings", "global"), {
+                        adminIds: arrayUnion(newAdminIdInput.trim()),
+                      });
+                      setNewAdminIdInput("");
+                      alert("Admin အသစ် ထည့်သွင်းပြီးပါပြီ!");
+                    }}
+                    className="px-4 py-2 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
+                  >
+                    Add
+                  </button>
+                </div>
+
+                <div className="space-y-2 pt-2">
+                  {adminIds.map((id) => (
+                    <div key={id} className="flex items-center justify-between bg-[#0b1120] p-2.5 rounded-xl border border-slate-800">
+                      <span className="text-xs font-mono">
+                        ID: {id} {id === SUPER_ADMIN_ID && "(Owner)"}
+                      </span>
+                      {id !== SUPER_ADMIN_ID && (
+                        <button
+                          onClick={() =>
+                            updateDoc(doc(db, "settings", "global"), {
+                              adminIds: arrayRemove(id),
+                            })
+                          }
+                          className="text-rose-400 text-xs"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           )}
