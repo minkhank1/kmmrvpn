@@ -76,7 +76,7 @@ interface UserProfile {
 }
 
 const SUPER_ADMIN_ID = process.env.NEXT_PUBLIC_ADMIN_TG_ID || "8856358014";
-const CHANNEL_INVITE_LINK = "https://t.me/+5731669949"; // Replace with your exact public/private invite link if needed
+const CHANNEL_INVITE_LINK = "https://t.me/kmmrvpn"; // Replace with your exact public/private invite link if needed
 
 function generateRandomToken() {
   const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
