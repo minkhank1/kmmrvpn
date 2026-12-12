@@ -3,78 +3,67 @@ import { adminDb } from "@/lib/firebaseAdmin";
 
 export async function GET(
   request: Request,
-  { params }: { params: { token: string } }
+  { params }: { params: Promise<{ token: string }> }
 ) {
   try {
-    const token = params.token;
+    const { token } = await params;
+
     const usersSnap = await adminDb
       .collection("users")
       .where("accessKeyToken", "==", token)
       .limit(1)
       .get();
 
-    const expiredDummy = Buffer.from(
-      "vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443#⛔_သက်တမ်းကုန်ဆုံးပါပြီ_K-MMR_VPN",
-      "utf-8"
-    ).toString("base64");
-
     if (usersSnap.empty) {
-      return new NextResponse(expiredDummy, { status: 200 });
+      return NextResponse.json(
+        { error: "Invalid or revoked key" },
+        { status: 403 }
+      );
     }
 
     const userData = usersSnap.docs[0].data();
-    const now = Date.now();
+    const isExpired =
+      !userData.isActive || Number(userData.expireAt || 0) < Date.now();
 
-    if (!userData.isActive || (userData.expireAt && userData.expireAt < now)) {
-      return new NextResponse(expiredDummy, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Profile-Title": "K-MMR VPN (Expired)",
-          "Profile-Update-Interval": "1",
-        },
-      });
+    if (isExpired) {
+      return NextResponse.json(
+        { error: "Invalid or revoked key" },
+        { status: 403 }
+      );
     }
 
-    let serverId = userData.selectedV2rayServerId;
-    let serverDoc = serverId
-      ? await adminDb.collection("servers").doc(serverId).get()
-      : null;
+    const serversSnap = await adminDb
+      .collection("servers")
+      .where("category", "==", "v2ray")
+      .get();
 
-    if (serverDoc && serverDoc.exists) {
-      const sData = serverDoc.data()!;
-      if (sData.tier === "premium" && !userData.isPremium) {
-        serverDoc = null;
+    const keys: string[] = [];
+    serversSnap.forEach((doc) => {
+      const s = doc.data();
+      if (!s.key) return;
+      if (userData.isPremium || s.tier === "trial") {
+        keys.push(s.key.trim());
       }
+    });
+
+    if (keys.length === 0) {
+      return NextResponse.json(
+        { error: "No active servers available" },
+        { status: 404 }
+      );
     }
 
-    if (!serverDoc || !serverDoc.exists) {
-      let q = adminDb
-        .collection("servers")
-        .where("category", "==", "v2ray");
-      if (!userData.isPremium) {
-        q = q.where("tier", "==", "trial");
-      }
-      const fallbackSnap = await q.limit(1).get();
-      if (fallbackSnap.empty) {
-        return new NextResponse(expiredDummy, { status: 200 });
-      }
-      serverDoc = fallbackSnap.docs[0];
-    }
+    const base64Payload = Buffer.from(keys.join("\n")).toString("base64");
 
-    const serverData = serverDoc.data()!;
-    const base64Config = Buffer.from(serverData.key.trim(), "utf-8").toString("base64");
-
-    return new NextResponse(base64Config, {
+    return new NextResponse(base64Payload, {
       status: 200,
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
-        "Profile-Title": "K-MMR VPN",
         "Profile-Update-Interval": "1",
       },
     });
   } catch (error) {
-    console.error("V2Ray API Error:", error);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    console.error("V2Ray Sub Error:", error);
+    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
   }
 }
