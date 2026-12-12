@@ -9,15 +9,28 @@ export async function GET(
     const tgId = params.tgId;
     const userDoc = await adminDb.collection("users").doc(tgId).get();
 
+    // Expire ဖြစ်နေရင် (သို့) User မရှိရင် လင့်အသေ (Dummy Config) ပြန်ပို့မည်
+    const expiredDummy = Buffer.from(
+      "vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443#⛔_Subscription_Expired_K-MMR_VPN",
+      "utf-8"
+    ).toString("base64");
+
     if (!userDoc.exists) {
-      return new NextResponse("User not found", { status: 404 });
+      return new NextResponse(expiredDummy, { status: 200 });
     }
 
     const userData = userDoc.data()!;
     const now = Date.now();
 
     if (!userData.isActive || (userData.expireAt && userData.expireAt < now)) {
-      return new NextResponse("Subscription expired", { status: 403 });
+      return new NextResponse(expiredDummy, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Profile-Title": "K-MMR VPN (Expired)",
+          "Profile-Update-Interval": "1",
+        },
+      });
     }
 
     let serverId = userData.selectedV2rayServerId;
@@ -32,7 +45,7 @@ export async function GET(
         .limit(1)
         .get();
       if (fallbackSnap.empty) {
-        return new NextResponse("No V2Ray servers available", { status: 404 });
+        return new NextResponse(expiredDummy, { status: 200 });
       }
       serverDoc = fallbackSnap.docs[0];
     }
