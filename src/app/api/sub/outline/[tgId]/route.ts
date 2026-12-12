@@ -41,11 +41,11 @@ export async function GET(
     }
 
     const serverData = serverDoc.data()!;
-    const rawKey: string = serverData.key; // ss://BASE64@IP:PORT#TAG
+    const rawKey: string = serverData.key.trim();
 
-    // Parse ss:// key into Outline ssconf JSON format
+    // Parse ss:// key into valid Outline ssconf JSON format
     const withoutPrefix = rawKey.replace("ss://", "");
-    const [mainPart, tagPart] = withoutPrefix.split("#");
+    const [mainPart] = withoutPrefix.split("#");
     const [encodedUserInfo, hostPort] = mainPart.split("@");
     const [server, portStr] = hostPort.split(":");
 
@@ -59,8 +59,6 @@ export async function GET(
       server_port: parseInt(portStr, 10),
       password,
       method,
-      prefix: "",
-      tag: tagPart ? decodeURIComponent(tagPart) : `K-MMR VPN - ${serverData.country}`,
     });
   } catch (error) {
     console.error("Outline API Error:", error);
