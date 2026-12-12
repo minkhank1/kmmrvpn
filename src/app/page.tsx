@@ -434,8 +434,9 @@ export default function KMMRVPNApp() {
   const availableUserServers = filteredServers.filter(
     (s) => userProfile?.isPremium || s.tier === "trial"
   );
-  const currentServer =
-    availableUserServers.find((s) => s.id === selectedServerId) || availableUserServers[0];
+  const trialServers = filteredServers.filter((s) => s.tier === "trial");
+const currentServer =
+  availableUserServers.find((s) => s.id === selectedServerId) || trialServers[0];
 
   const token = userProfile?.accessKeyToken || "";
   const dynamicKey =
