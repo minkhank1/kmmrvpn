@@ -32,28 +32,50 @@ export async function GET(
       );
     }
 
-    const serversSnap = await adminDb
-      .collection("servers")
-      .where("category", "==", "v2ray")
-      .get();
+    const selectedServerId = userData.selectedV2rayServerId;
+    let targetKey = "";
 
-    const keys: string[] = [];
-    serversSnap.forEach((doc) => {
-      const s = doc.data();
-      if (!s.key) return;
-      if (userData.isPremium || s.tier === "trial") {
-        keys.push(s.key.trim());
+    // 1. User ကိုယ်တိုင် ရွေးချယ်ထားသော V2Ray Server ရှိပါက စစ်ဆေးခြင်း
+    if (selectedServerId) {
+      const serverDoc = await adminDb
+        .collection("servers")
+        .doc(selectedServerId)
+        .get();
+
+      if (serverDoc.exists) {
+        const sData = serverDoc.data();
+        if (
+          sData?.category === "v2ray" &&
+          sData?.key &&
+          (userData.isPremium || sData?.tier === "trial")
+        ) {
+          targetKey = sData.key.trim();
+        }
       }
-    });
+    }
 
-    if (keys.length === 0) {
+    // 2. Server မရွေးရသေးပါက Default အဖြစ် Free Trial Server ကိုသာ အလိုအလျောက် ယူခြင်း
+    if (!targetKey) {
+      const trialSnap = await adminDb
+        .collection("servers")
+        .where("category", "==", "v2ray")
+        .where("tier", "==", "trial")
+        .limit(1)
+        .get();
+
+      if (!trialSnap.empty) {
+        targetKey = (trialSnap.docs[0].data().key || "").trim();
+      }
+    }
+
+    if (!targetKey) {
       return NextResponse.json(
         { error: "No active servers available" },
         { status: 404 }
       );
     }
 
-    const base64Payload = Buffer.from(keys.join("\n")).toString("base64");
+    const base64Payload = Buffer.from(targetKey).toString("base64");
 
     return new NextResponse(base64Payload, {
       status: 200,
