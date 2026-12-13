@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useCallback } from "react";
 import { db } from "@/lib/firebase";
 import {
   collection,
@@ -41,7 +41,15 @@ import {
   CalendarPlus,
   UserX,
   AlertTriangle,
+  Bot,
+  Layers,
+  Clock,
 } from "lucide-react";
+import {
+  parseSingleServerKey,
+  extractAllKeysFromText,
+  getCanonicalKeyBase,
+} from "@/lib/keyParser";
 
 interface ServerItem {
   id: string;
@@ -52,6 +60,7 @@ interface ServerItem {
   tier: "trial" | "premium";
   key: string;
   ping: number;
+  addedBy?: "admin" | "bot";
   createdAt: number;
 }
 
@@ -82,96 +91,32 @@ const SUPER_ADMIN_ID = process.env.NEXT_PUBLIC_ADMIN_TG_ID || "8856358014";
 function generateRandomToken() {
   const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
   let res = "kmmr_";
-  for (let i = 0; i < 14; i++) {
-    res += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
+  for (let i = 0; i < 14; i++) res += chars.charAt(Math.floor(Math.random() * chars.length));
   return res;
-}
-
-// Normalize key without #tag to detect exact duplicate servers
-function getCanonicalKeyBase(rawKey: string): string {
-  const trimmed = rawKey.trim();
-  const hashIdx = trimmed.indexOf("#");
-  return (hashIdx !== -1 ? trimmed.slice(0, hashIdx) : trimmed).trim();
 }
 
 function toSafeDateInputValue(ts: number | undefined): string {
   const validTs = typeof ts === "number" && !isNaN(ts) && ts > 0 ? ts : Date.now();
   const d = new Date(validTs);
-  if (isNaN(d.getTime())) return new Date().toISOString().split("T")[0];
-  return d.toISOString().split("T")[0];
+  return isNaN(d.getTime()) ? new Date().toISOString().split("T")[0] : d.toISOString().split("T")[0];
 }
 
 function formatLastSeen(lastActiveAt?: number): { online: boolean; label: string } {
-  if (!lastActiveAt || isNaN(lastActiveAt)) {
-    return { online: false, label: "Offline" };
-  }
+  if (!lastActiveAt || isNaN(lastActiveAt)) return { online: false, label: "Offline" };
   const diffMs = Date.now() - lastActiveAt;
-  if (diffMs < 5 * 60 * 1000) {
-    return { online: true, label: "Online" };
-  }
+  if (diffMs < 5 * 60 * 1000) return { online: true, label: "Online" };
   const mins = Math.floor(diffMs / 60000);
   if (mins < 60) return { online: false, label: `${mins}m ago` };
   const hours = Math.floor(mins / 60);
   if (hours < 24) return { online: false, label: `${hours}h ago` };
-  const days = Math.floor(hours / 24);
-  return { online: false, label: `${days}d ago` };
-}
-
-function formatAndParseKey(rawKey: string) {
-  const trimmed = rawKey.trim();
-  const category: "outline" | "v2ray" = trimmed.startsWith("ss://")
-    ? "outline"
-    : "v2ray";
-
-  const hashIndex = trimmed.indexOf("#");
-  const baseUri = hashIndex !== -1 ? trimmed.slice(0, hashIndex) : trimmed;
-  let decodedTag = "";
-
-  if (hashIndex !== -1) {
-    const rawFragment = trimmed.slice(hashIndex + 1);
-    try {
-      decodedTag = decodeURIComponent(rawFragment);
-    } catch {
-      decodedTag = rawFragment;
-    }
-  }
-
-  const flags = decodedTag.match(/[\uD83C][\uDDE6-\uDDFF][\uD83C][\uDDE6-\uDDFF]/g) || [];
-  const primaryFlag = flags[0] || "🇸🇬";
-
-  let newLabel = "Join Telegram @kmmrvpn";
-  if (flags.length >= 2) {
-    newLabel = `${flags[0]} Join Telegram @kmmrvpn ${flags[flags.length - 1]}`;
-  } else if (flags.length === 1) {
-    newLabel = `${flags[0]} Join Telegram @kmmrvpn ${flags[0]}`;
-  }
-
-  const formattedKey = `${baseUri}#${encodeURIComponent(newLabel)}`;
-
-  const flagMap: Record<string, string> = {
-    "🇸🇬": "Singapore",
-    "🇱🇰": "Sri Lanka",
-    "🇹🇭": "Thailand",
-    "🇯🇵": "Japan",
-    "🇲🇾": "Malaysia",
-    "🇺🇸": "United States",
-    "🇩🇪": "Germany",
-    "🇬🇧": "United Kingdom",
-    "🇭🇰": "Hong Kong",
-    "🇮🇳": "India",
-    "🇰🇷": "South Korea",
-    "🇳🇱": "Netherlands",
-  };
-
-  const country = flagMap[primaryFlag] || "Global Server";
-  return { formattedKey, category, flag: primaryFlag, country };
+  return { online: false, label: `${Math.floor(hours / 24)}d ago` };
 }
 
 export default function KMMRVPNApp() {
   const [isTelegramEnv, setIsTelegramEnv] = useState<boolean | null>(null);
   const [isSubscribed, setIsSubscribed] = useState<boolean | null>(null);
   const [checkingSub, setCheckingSub] = useState(false);
+  const [subCheckError, setSubCheckError] = useState("");
 
   const [activeTab, setActiveTab] = useState<"home" | "servers" | "packages" | "admin">("home");
   const [protocol, setProtocol] = useState<"outline" | "v2ray">("outline");
@@ -181,21 +126,20 @@ export default function KMMRVPNApp() {
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [adminIds, setAdminIds] = useState<string[]>([SUPER_ADMIN_ID]);
-  const [adminUsername, setAdminUsername] = useState("Farah_VPN");
-  const [channelLink, setChannelLink] = useState("https://t.me/Farah_VPN");
+  const [adminUsername, setAdminUsername] = useState("@l0l_ll0ll");
+  const [channelLink, setChannelLink] = useState("https://t.me/kmmrvpn");
 
   const [copied, setCopied] = useState(false);
   const [expandedCountry, setExpandedCountry] = useState<string | null>(null);
   const [domain, setDomain] = useState("");
   const [selectedPkgId, setSelectedPkgId] = useState<string>("");
 
-  // Admin Sub-tabs & States
   const [adminSection, setAdminSection] = useState<"servers" | "users" | "packages" | "broadcast" | "settings">("servers");
   const [adminServerFilter, setAdminServerFilter] = useState<string>("all");
   const [adminUserCategory, setAdminUserCategory] = useState<"all" | "vip" | "trial" | "online">("all");
   const [cleaningUsers, setCleaningUsers] = useState(false);
 
-  // Add/Edit Server
+  const [serverAddMode, setServerAddMode] = useState<"single" | "bulk">("single");
   const [editingServer, setEditingServer] = useState<ServerItem | null>(null);
   const [newKeyInput, setNewKeyInput] = useState("");
   const [newServerName, setNewServerName] = useState("");
@@ -205,7 +149,10 @@ export default function KMMRVPNApp() {
   const [newServerTier, setNewServerTier] = useState<"trial" | "premium">("trial");
   const [newServerPing, setNewServerPing] = useState<number>(80);
 
-  // Edit User
+  const [bulkKeysText, setBulkKeysText] = useState("");
+  const [bulkTier, setBulkTier] = useState<"trial" | "premium">("premium");
+  const [bulkAdding, setBulkAdding] = useState(false);
+
   const [userSearch, setUserSearch] = useState("");
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [editName, setEditName] = useState("");
@@ -213,27 +160,28 @@ export default function KMMRVPNApp() {
   const [editIsPremium, setEditIsPremium] = useState(false);
   const [editIsActive, setEditIsActive] = useState(true);
 
-  // Packages Admin
   const [pkgName, setPkgName] = useState("");
   const [pkgDays, setPkgDays] = useState(30);
   const [pkgPrice, setPkgPrice] = useState(5000);
   const [editingPkg, setEditingPkg] = useState<PackageItem | null>(null);
 
-  // Broadcast Admin
   const [msgTarget, setMsgTarget] = useState("ALL");
   const [msgBody, setMsgBody] = useState("");
   const [msgBtnText, setMsgBtnText] = useState("🚀 K-MMR VPN ဖွင့်မည်");
   const [msgBtnUrl, setMsgBtnUrl] = useState("https://kmmrvpn-two.vercel.app/");
   const [sendingMsg, setSendingMsg] = useState(false);
 
-  // Global Settings & Admins Management
   const [newAdminIdInput, setNewAdminIdInput] = useState("");
   const [editChannelLinkInput, setEditChannelLinkInput] = useState("");
   const [editAdminUserInput, setEditAdminUserInput] = useState("");
+  const [sourceChannelInput, setSourceChannelInput] = useState("");
+  const [scrapeIntervalHours, setScrapeIntervalHours] = useState<number>(6);
+  const [lastScrapeAt, setLastScrapeAt] = useState<number>(0);
+  const [scrapingNow, setScrapingNow] = useState(false);
+  const [savingScraperSettings, setSavingScraperSettings] = useState(false);
 
   const isAdmin = tgUser ? adminIds.includes(tgUser.id) : false;
 
-  // 1. Strict Telegram WebApp Environment Verification
   useEffect(() => {
     if (typeof window !== "undefined") {
       setDomain(window.location.host);
@@ -254,7 +202,6 @@ export default function KMMRVPNApp() {
     }
   }, []);
 
-  // 2. Load System Settings
   useEffect(() => {
     const sysRef = doc(db, "settings", "global");
     const unsub = onSnapshot(sysRef, async (snap) => {
@@ -271,20 +218,26 @@ export default function KMMRVPNApp() {
           setChannelLink(data.channelLink);
           setEditChannelLinkInput(data.channelLink);
         }
+        if (data.sourceChannelUsername !== undefined) setSourceChannelInput(data.sourceChannelUsername);
+        if (data.scrapeIntervalHours) setScrapeIntervalHours(Number(data.scrapeIntervalHours));
+        if (data.lastScrapeAt) setLastScrapeAt(Number(data.lastScrapeAt));
       } else {
         await setDoc(sysRef, {
           adminIds: [SUPER_ADMIN_ID],
-          adminUsername: "Farah_VPN",
-          channelLink: "https://t.me/Farah_VPN",
+          adminUsername: "l0l_ll0ll",
+          channelLink: "https://t.me/kmmrvpn",
+          sourceChannelUsername: "",
+          scrapeIntervalHours: 6,
+          lastScrapeAt: 0,
         });
       }
     });
     return () => unsub();
   }, []);
 
-  // 3. Check Channel Subscription
-  const verifyChannelSubscription = async (uid: string) => {
-    setCheckingSub(true);
+  const verifyChannelSubscription = useCallback(async (uid: string, silent = false) => {
+    if (!silent) setCheckingSub(true);
+    setSubCheckError("");
     try {
       const res = await fetch("/api/telegram", {
         method: "POST",
@@ -292,117 +245,114 @@ export default function KMMRVPNApp() {
         body: JSON.stringify({ action: "check_sub", tgId: uid }),
       });
       const data = await res.json();
-      setIsSubscribed(Boolean(data.isSubscribed));
-    } catch {
-      setIsSubscribed(false);
-    } finally {
-      setCheckingSub(false);
-    }
-  };
-
-  useEffect(() => {
-    if (tgUser && isTelegramEnv) {
-      if (adminIds.includes(tgUser.id)) {
+      if (data.isSubscribed) {
         setIsSubscribed(true);
       } else {
-        verifyChannelSubscription(tgUser.id);
+        setIsSubscribed(false);
+        if (!silent) setSubCheckError("Channel Join မလုပ်ရသေးပါ (သို့) ခေတ္တစောင့်ပြီး ထပ်စစ်ကြည့်ပါ။");
       }
+    } catch {
+      setIsSubscribed(false);
+      if (!silent) setSubCheckError("ချိတ်ဆက်မှု အခက်အခဲရှိနေပါသည်။ ထပ်မံကြိုးစားပါ။");
+    } finally {
+      if (!silent) setCheckingSub(false);
     }
-  }, [tgUser, isTelegramEnv, adminIds]);
+  }, []);
 
-  // 4. Auto-Create New User (3-Day Free Trial) & Heartbeat lastActiveAt
+  useEffect(() => {
+    if (!tgUser || !isTelegramEnv) return;
+    if (adminIds.includes(tgUser.id)) {
+      setIsSubscribed(true);
+      return;
+    }
+    verifyChannelSubscription(tgUser.id);
+  }, [tgUser, isTelegramEnv, adminIds, verifyChannelSubscription]);
+
+  useEffect(() => {
+    if (isSubscribed !== false || !tgUser) return;
+    const handleReturn = () => {
+      if (document.visibilityState === "visible") {
+        setTimeout(() => verifyChannelSubscription(tgUser.id, false), 800);
+      }
+    };
+    const interval = setInterval(() => verifyChannelSubscription(tgUser.id, true), 3500);
+    document.addEventListener("visibilitychange", handleReturn);
+    window.addEventListener("focus", handleReturn);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleReturn);
+      window.removeEventListener("focus", handleReturn);
+    };
+  }, [isSubscribed, tgUser, verifyChannelSubscription]);
+
   useEffect(() => {
     if (!tgUser || !isTelegramEnv) return;
     const userRef = doc(db, "users", tgUser.id);
-
     const unsub = onSnapshot(userRef, async (snap) => {
       if (snap.exists()) {
         const data = snap.data() as UserProfile;
         if (!data.accessKeyToken) {
-          await updateDoc(userRef, {
-            accessKeyToken: generateRandomToken(),
-            lastActiveAt: Date.now(),
-          });
+          await updateDoc(userRef, { accessKeyToken: generateRandomToken(), lastActiveAt: Date.now() });
         }
         setUserProfile(data);
       } else {
-        const threeDaysTrialExpire = Date.now() + 3 * 24 * 60 * 60 * 1000;
-        const autoToken = generateRandomToken();
         const newProfile: UserProfile = {
           tgId: tgUser.id,
           name: tgUser.name,
           username: tgUser.username || "",
           isPremium: adminIds.includes(tgUser.id),
           isActive: true,
-          expireAt: threeDaysTrialExpire,
+          expireAt: Date.now() + 3 * 24 * 60 * 60 * 1000,
           lastActiveAt: Date.now(),
-          accessKeyToken: autoToken,
+          accessKeyToken: generateRandomToken(),
           keyResetHistory: [],
         };
         await setDoc(userRef, newProfile);
         setUserProfile(newProfile);
       }
     });
-
     updateDoc(userRef, { lastActiveAt: Date.now() }).catch(() => {});
-    const heartbeat = setInterval(() => {
-      updateDoc(userRef, { lastActiveAt: Date.now() }).catch(() => {});
-    }, 2 * 60 * 1000);
-
+    const heartbeat = setInterval(() => updateDoc(userRef, { lastActiveAt: Date.now() }).catch(() => {}), 120000);
     return () => {
       unsub();
       clearInterval(heartbeat);
     };
   }, [tgUser, isTelegramEnv]);
 
-  // 5. Load Servers
   useEffect(() => {
     if (!isTelegramEnv) return;
-    const q = query(collection(db, "servers"), orderBy("createdAt", "desc"));
-    const unsub = onSnapshot(q, (snapshot) => {
-      const list: ServerItem[] = snapshot.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<ServerItem, "id">),
-      }));
-      setServers(list);
+    const unsub = onSnapshot(query(collection(db, "servers"), orderBy("createdAt", "desc")), (snap) => {
+      setServers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ServerItem, "id">) })));
     });
     return () => unsub();
   }, [isTelegramEnv]);
 
-  // 6. Load Packages
   useEffect(() => {
     if (!isTelegramEnv) return;
-    const unsub = onSnapshot(collection(db, "packages"), async (snapshot) => {
-      if (snapshot.empty) {
+    const unsub = onSnapshot(collection(db, "packages"), async (snap) => {
+      if (snap.empty) {
         const defaults = [
           { name: "၁ လစာ Package", days: 30, price: 5000, badge: "" },
           { name: "၂ လစာ Package", days: 60, price: 9000, badge: "လူကြိုက်အများဆုံး" },
           { name: "၃ လစာ Package", days: 90, price: 13000, badge: "အတန်ဆုံး" },
         ];
-        for (const p of defaults) {
-          await addDoc(collection(db, "packages"), p);
-        }
+        for (const p of defaults) await addDoc(collection(db, "packages"), p);
       } else {
-        const list: PackageItem[] = snapshot.docs
+        const list = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<PackageItem, "id">) }))
           .sort((a, b) => a.days - b.days);
         setPackages(list);
-        if (!selectedPkgId && list.length > 0) {
-          setSelectedPkgId(list[0].id);
-        }
+        if (!selectedPkgId && list.length > 0) setSelectedPkgId(list[0].id);
       }
     });
     return () => unsub();
   }, [isTelegramEnv]);
 
-  // 7. Load All Users for Admin
   useEffect(() => {
     if (!isAdmin) return;
-    const unsub = onSnapshot(collection(db, "users"), (snapshot) => {
-      const list: UserProfile[] = snapshot.docs.map((d) => d.data() as UserProfile);
-      setAllUsers(list);
+    return onSnapshot(collection(db, "users"), (snap) => {
+      setAllUsers(snap.docs.map((d) => d.data() as UserProfile));
     });
-    return () => unsub();
   }, [isAdmin]);
 
   if (isTelegramEnv === null) {
@@ -426,13 +376,9 @@ export default function KMMRVPNApp() {
   if (isSubscribed === false) {
     const handleJoinChannel = () => {
       const tg = (window as any).Telegram?.WebApp;
-      if (tg && tg.openTelegramLink && channelLink.includes("t.me")) {
-        tg.openTelegramLink(channelLink);
-      } else {
-        window.open(channelLink, "_blank");
-      }
+      if (tg && tg.openTelegramLink && channelLink.includes("t.me")) tg.openTelegramLink(channelLink);
+      else window.open(channelLink, "_blank");
     };
-
     return (
       <div className="min-h-screen bg-[#0b1120] text-white flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
         <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center mb-4">
@@ -440,8 +386,13 @@ export default function KMMRVPNApp() {
         </div>
         <h1 className="text-xl font-bold text-white">K-MMR VPN Channel Join ရန်လိုအပ်ပါသည်</h1>
         <p className="text-sm text-slate-400 mt-2 leading-relaxed">
-          Free VPN (၃ ရက်စာ) အသုံးပြုနိုင်ရန် ကျွန်ုပ်တို့၏ Official Telegram Channel ကို အရင်ဆုံး Subscribe (Join) ပြုလုပ်ပေးပါ။
+          Free VPN (၃ ရက်စာ) အသုံးပြုနိုင်ရန် ကျွန်ုပ်တို့၏ Official Telegram Channel ကို Join ပြုလုပ်ပေးပါ။ Join ပြီးပါက အလိုအလျောက် ပွင့်သွားပါမည်။
         </p>
+        {subCheckError && (
+          <p className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 mt-3">
+            {subCheckError}
+          </p>
+        )}
         <div className="w-full space-y-3 mt-6">
           <button
             onClick={handleJoinChannel}
@@ -451,11 +402,12 @@ export default function KMMRVPNApp() {
             <ExternalLink className="w-4 h-4" />
           </button>
           <button
-            onClick={() => tgUser && verifyChannelSubscription(tgUser.id)}
+            onClick={() => tgUser && verifyChannelSubscription(tgUser.id, false)}
             disabled={checkingSub}
-            className="w-full py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-cyan-400 font-bold text-sm border border-slate-700"
+            className="w-full py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-cyan-400 font-bold text-sm border border-slate-700 flex items-center justify-center gap-2"
           >
-            {checkingSub ? "စစ်ဆေးနေပါသည်..." : "2. Join ပြီးပါပြီ (ပြန်လည်စစ်ဆေးမည်)"}
+            {checkingSub && <RefreshCw className="w-4 h-4 animate-spin" />}
+            <span>{checkingSub ? "အလိုအလျောက် စစ်ဆေးနေပါသည်..." : "2. Join ပြီးပါပြီ (ပြန်လည်စစ်ဆေးမည်)"}</span>
           </button>
         </div>
       </div>
@@ -463,22 +415,12 @@ export default function KMMRVPNApp() {
   }
 
   const isExpired = userProfile ? userProfile.expireAt < Date.now() || !userProfile.isActive : false;
-  const daysLeft = userProfile
-    ? Math.max(0, Math.ceil((userProfile.expireAt - Date.now()) / (1000 * 60 * 60 * 24)))
-    : 0;
-
+  const daysLeft = userProfile ? Math.max(0, Math.ceil((userProfile.expireAt - Date.now()) / 86400000)) : 0;
   const filteredServers = servers.filter((s) => s.category === protocol);
-  const selectedServerId =
-    protocol === "outline"
-      ? userProfile?.selectedOutlineServerId
-      : userProfile?.selectedV2rayServerId;
-
-  const availableUserServers = filteredServers.filter(
-    (s) => userProfile?.isPremium || s.tier === "trial"
-  );
+  const selectedServerId = protocol === "outline" ? userProfile?.selectedOutlineServerId : userProfile?.selectedV2rayServerId;
+  const availableUserServers = filteredServers.filter((s) => userProfile?.isPremium || s.tier === "trial");
   const trialServers = filteredServers.filter((s) => s.tier === "trial");
-  const currentServer =
-    availableUserServers.find((s) => s.id === selectedServerId) || trialServers[0];
+  const currentServer = availableUserServers.find((s) => s.id === selectedServerId) || trialServers[0];
 
   const token = userProfile?.accessKeyToken || "";
   const dynamicKey =
@@ -486,102 +428,84 @@ export default function KMMRVPNApp() {
       ? `ssconf://${domain}/api/sub/outline/${token}#K-MMR-VPN`
       : `https://${domain}/api/sub/v2ray/${token}`;
 
-  const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const oneWeekAgo = Date.now() - 7 * 86400000;
   const recentResets = (userProfile?.keyResetHistory || []).filter((ts) => ts > oneWeekAgo);
   const resetsRemaining = Math.max(0, 3 - recentResets.length);
 
   const handleRegenerateKey = async () => {
-    if (!tgUser || !userProfile || isExpired) return;
-    if (resetsRemaining <= 0) {
-      alert("တစ်ပတ်အတွင်း Key အသစ်ထုတ်ယူခွင့် (၃) ကြိမ် ပြည့်သွားပါပြီ။");
-      return;
-    }
-    if (!confirm(`Key အသစ်ထုတ်ပါက Key အဟောင်း ပျက်သွားပါမည်။ ဆက်လုပ်မလား? (ယခုအပတ် ${resetsRemaining} ကြိမ် ကျန်ပါသေးသည်)`)) {
-      return;
-    }
-    const updatedHistory = [...recentResets, Date.now()];
+    if (!tgUser || !userProfile || isExpired || resetsRemaining <= 0) return;
+    if (!confirm(`Key အသစ်ထုတ်ပါက Key အဟောင်း ပျက်သွားပါမည်။ ဆက်လုပ်မလား? (${resetsRemaining}/3 ကျန်)`)) return;
     await updateDoc(doc(db, "users", tgUser.id), {
       accessKeyToken: generateRandomToken(),
-      keyResetHistory: updatedHistory,
+      keyResetHistory: [...recentResets, Date.now()],
     });
-    alert("Key အသစ် ထုတ်ယူပြီးပါပြီ။ Key အဟောင်းကို ဖျက်သိမ်းလိုက်ပါပြီ။");
+    alert("Key အသစ် ထုတ်ယူပြီးပါပြီ။");
   };
 
   const handleSelectServer = async (server: ServerItem) => {
     if (!tgUser || !userProfile) return;
     if (server.tier === "premium" && !userProfile.isPremium) {
-      alert("ဤ Server သည် VIP Member များအတွက်သာ ဖြစ်ပါသည်။ Package ဝယ်ယူပြီး အသုံးပြုနိုင်ပါသည်။");
+      alert("ဤ Server သည် VIP Member များအတွက်သာ ဖြစ်ပါသည်။");
       setActiveTab("packages");
       return;
     }
-    const userRef = doc(db, "users", tgUser.id);
-    if (server.category === "outline") {
-      await updateDoc(userRef, { selectedOutlineServerId: server.id });
-    } else {
-      await updateDoc(userRef, { selectedV2rayServerId: server.id });
-    }
+    await updateDoc(doc(db, "users", tgUser.id), {
+      [server.category === "outline" ? "selectedOutlineServerId" : "selectedV2rayServerId"]: server.id,
+    });
     setActiveTab("home");
   };
 
   const handleCopyKey = () => {
-    if (isExpired) {
-      alert("သက်တမ်းကုန်ဆုံးနေပါသဖြင့် Key အသုံးပြု၍ မရပါ။");
-      return;
-    }
+    if (isExpired) return alert("သက်တမ်းကုန်ဆုံးနေပါသည်။");
     navigator.clipboard.writeText(dynamicKey);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
   const handleOpenOutlineApp = () => {
-    if (isExpired) {
-      alert("သက်တမ်းကုန်ဆုံးနေပါသဖြင့် Key အသုံးပြု၍ မရပါ။");
-      return;
-    }
+    if (isExpired) return alert("သက်တမ်းကုန်ဆုံးနေပါသည်။");
     navigator.clipboard.writeText(dynamicKey);
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
-
     const tg = (window as any).Telegram?.WebApp;
-    if (tg && tg.openLink) {
+    if (tg?.openLink) {
       try {
         tg.openLink(dynamicKey);
-      } catch {
-        // Fallback already copied
-      }
+      } catch {}
     }
-    alert("✅ Key ကို Copy ကူးပြီးပါပြီ!\n\nOutline App ကို ဖွင့်လိုက်ပါက Auto Detect ပေါ်လာပါမည် (သို့မဟုတ် '+' နှိပ်ပြီး Paste ချ၍ Add လုပ်ပါ)။");
+    alert("✅ Key ကို Copy ကူးပြီးပါပြီ! Outline App ဖွင့်ပြီး Paste ချ၍ Add လုပ်ပါ။");
   };
 
   const handleContactAdmin = (customText: string) => {
     const tg = (window as any).Telegram?.WebApp;
     const url = `https://t.me/${adminUsername.replace("@", "")}?text=${encodeURIComponent(customText)}`;
-    if (tg && tg.openTelegramLink) {
-      tg.openTelegramLink(url);
-    } else {
-      window.open(url, "_blank");
-    }
+    if (tg?.openTelegramLink) tg.openTelegramLink(url);
+    else window.open(url, "_blank");
   };
 
-  // Duplicate server detector (compares canonical URI without #tag)
   const existingDuplicateServer = newKeyInput.trim()
-    ? servers.find(
-        (s) =>
-          s.id !== editingServer?.id &&
-          getCanonicalKeyBase(s.key) === getCanonicalKeyBase(newKeyInput)
-      )
+    ? servers.find((s) => s.id !== editingServer?.id && getCanonicalKeyBase(s.key) === getCanonicalKeyBase(newKeyInput))
     : undefined;
 
-  // Admin Server Handlers
+  const resetServerFormFields = () => {
+    setEditingServer(null);
+    setNewKeyInput("");
+    setNewServerName("");
+    setNewServerCountry("Singapore");
+    setNewServerFlag("🇸🇬");
+    setNewServerPing(80);
+  };
+
   const handleKeyPasteAutoFill = (val: string) => {
-    if (val.startsWith("ss://") || val.startsWith("vless://") || val.startsWith("vmess://")) {
-      const parsed = formatAndParseKey(val);
+    const parsed = parseSingleServerKey(val);
+    if (parsed) {
       setNewKeyInput(parsed.formattedKey);
       setNewServerCategory(parsed.category);
       setNewServerFlag(parsed.flag);
       setNewServerCountry(parsed.country);
-      if (!newServerName) {
-        setNewServerName(`${parsed.country} #${Math.floor(100 + Math.random() * 900)}`);
+      if (!editingServer) {
+        const count = servers.filter((s) => s.country === parsed.country).length;
+        setNewServerName(`${parsed.country} #${count + 1}`);
       }
     } else {
       setNewKeyInput(val);
@@ -590,43 +514,68 @@ export default function KMMRVPNApp() {
 
   const handleSaveServer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newKeyInput.trim()) return;
-
-    // Prevent duplicate server entry
-    if (existingDuplicateServer) {
-      alert(
-        `⚠️ ဤ Server သည် ထည့်ပြီးသား ဖြစ်နေပါသည်!\n\nServer အမည်: ${existingDuplicateServer.flag} ${existingDuplicateServer.name} [${existingDuplicateServer.tier.toUpperCase()}]`
-      );
-      return;
-    }
-
-    const parsed = formatAndParseKey(newKeyInput);
+    if (!newKeyInput.trim() || existingDuplicateServer) return;
+    const parsed = parseSingleServerKey(newKeyInput);
     const payload = {
       name: newServerName.trim(),
       country: newServerCountry.trim(),
       flag: newServerFlag.trim(),
       category: newServerCategory,
       tier: newServerTier,
-      key: parsed.formattedKey,
+      key: parsed ? parsed.formattedKey : newKeyInput.trim(),
       ping: Number(newServerPing) || 80,
+      addedBy: editingServer?.addedBy || "admin",
     };
-
     if (editingServer) {
       await updateDoc(doc(db, "servers", editingServer.id), payload);
-      setEditingServer(null);
       alert("Server ပြင်ဆင်ပြီးပါပြီ!");
     } else {
-      await addDoc(collection(db, "servers"), {
-        ...payload,
-        createdAt: Date.now(),
-      });
+      await addDoc(collection(db, "servers"), { ...payload, createdAt: Date.now() });
       alert("Server အသစ်ထည့်သွင်းပြီးပါပြီ!");
     }
-    setNewKeyInput("");
-    setNewServerName("");
+    resetServerFormFields();
+  };
+
+  const handleBulkAddServers = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedList = extractAllKeysFromText(bulkKeysText);
+    if (parsedList.length === 0) return alert("Server Link (ss://, vless://, vmess://) မတွေ့ပါ။");
+    setBulkAdding(true);
+    try {
+      const existingBases = new Set(servers.map((s) => getCanonicalKeyBase(s.key)));
+      const countryCounts: Record<string, number> = {};
+      servers.forEach((s) => (countryCounts[s.country] = (countryCounts[s.country] || 0) + 1));
+      let added = 0;
+      let skipped = 0;
+      for (const item of parsedList) {
+        if (existingBases.has(item.canonicalBase)) {
+          skipped++;
+          continue;
+        }
+        existingBases.add(item.canonicalBase);
+        countryCounts[item.country] = (countryCounts[item.country] || 0) + 1;
+        await addDoc(collection(db, "servers"), {
+          name: `${item.country} #${countryCounts[item.country]}`,
+          country: item.country,
+          flag: item.flag,
+          category: item.category,
+          tier: bulkTier,
+          key: item.formattedKey,
+          ping: 80,
+          addedBy: "admin",
+          createdAt: Date.now(),
+        });
+        added++;
+      }
+      setBulkKeysText("");
+      alert(`✅ Bulk Add ပြီးပါပြီ!\n• အသစ်ထည့်ပြီး: ${added} ခု\n• ထပ်နေ၍ ကျော်လိုက်သည်: ${skipped} ခု`);
+    } finally {
+      setBulkAdding(false);
+    }
   };
 
   const startEditServer = (srv: ServerItem) => {
+    setServerAddMode("single");
     setEditingServer(srv);
     setNewKeyInput(srv.key);
     setNewServerName(srv.name);
@@ -637,13 +586,6 @@ export default function KMMRVPNApp() {
     setNewServerPing(srv.ping || 80);
   };
 
-  const handleDeleteServer = async (id: string) => {
-    if (confirm("ဤ Server ကို ဖျက်မည်မှာ သေချာပါသလား?")) {
-      await deleteDoc(doc(db, "servers", id));
-    }
-  };
-
-  // Admin Package Handlers
   const handleSavePackage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (editingPkg) {
@@ -654,11 +596,7 @@ export default function KMMRVPNApp() {
       });
       setEditingPkg(null);
     } else {
-      await addDoc(collection(db, "packages"), {
-        name: pkgName,
-        days: Number(pkgDays),
-        price: Number(pkgPrice),
-      });
+      await addDoc(collection(db, "packages"), { name: pkgName, days: Number(pkgDays), price: Number(pkgPrice) });
     }
     setPkgName("");
     setPkgDays(30);
@@ -666,7 +604,6 @@ export default function KMMRVPNApp() {
     alert("Package သိမ်းဆည်းပြီးပါပြီ!");
   };
 
-  // Admin Broadcast Handler
   const handleSendBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!msgBody.trim()) return;
@@ -684,94 +621,94 @@ export default function KMMRVPNApp() {
         }),
       });
       const data = await res.json();
-      alert(`Message ပေးပို့ပြီးပါပြီ! (စုစုပေါင်း ${data.sentCount || 0} ဦးထံ ရောက်ရှိသည်)`);
+      alert(`Message ပေးပို့ပြီးပါပြီ! (${data.sentCount || 0} ဦး)`);
       setMsgBody("");
-    } catch {
-      alert("ပေးပို့မှု မအောင်မြင်ပါ။");
     } finally {
       setSendingMsg(false);
     }
   };
 
-  // Admin Global Settings Save
+  const handleSaveScraperSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingScraperSettings(true);
+    try {
+      await updateDoc(doc(db, "settings", "global"), {
+        sourceChannelUsername: sourceChannelInput.trim(),
+        scrapeIntervalHours: Number(scrapeIntervalHours) || 6,
+      });
+      alert("✅ Channel Link နှင့် နာရီခြား Post ယူချိန်ကို သိမ်းဆည်းပြီးပါပြီ!");
+    } finally {
+      setSavingScraperSettings(false);
+    }
+  };
+
+  const handleRunChannelScrapeNow = async () => {
+    if (!sourceChannelInput.trim()) return alert("Channel Link / Username အရင်ထည့်ပါ။");
+    setScrapingNow(true);
+    try {
+      await updateDoc(doc(db, "settings", "global"), {
+        sourceChannelUsername: sourceChannelInput.trim(),
+        scrapeIntervalHours: Number(scrapeIntervalHours) || 6,
+      });
+      const res = await fetch("/api/cron/scrape?force=true");
+      const data = await res.json();
+      if (data.success) {
+        alert(`🤖 Channel စစ်ဆေးပြီးပါပြီ!\n• ပို့စ်: ${data.scannedPosts} ခု\n• VIP Server အသစ်ထည့်ပြီး: ${data.addedCount} ခု`);
+      } else {
+        alert(data.message || "Channel စစ်ဆေးမှု မအောင်မြင်ပါ။");
+      }
+    } finally {
+      setScrapingNow(false);
+    }
+  };
+
   const handleSaveGlobalSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     await updateDoc(doc(db, "settings", "global"), {
       channelLink: editChannelLinkInput.trim(),
       adminUsername: editAdminUserInput.trim().replace("@", ""),
     });
-    alert("Channel Link နှင့် Admin Username ကို သိမ်းဆည်းပြီးပါပြီ!");
+    alert("Settings များကို သိမ်းဆည်းပြီးပါပြီ!");
   };
 
-  // Admin User Edit & Quick Extend
   const openEditUserModal = (u: UserProfile) => {
     setEditingUser(u);
     setEditName(u.name);
     setEditIsPremium(u.isPremium);
     setEditIsActive(u.isActive);
-    const validExpire = typeof u.expireAt === "number" && !isNaN(u.expireAt) ? u.expireAt : Date.now();
-    setEditExpireTimestamp(validExpire);
+    setEditExpireTimestamp(typeof u.expireAt === "number" && !isNaN(u.expireAt) ? u.expireAt : Date.now());
   };
 
   const handleQuickAddDays = (daysToAdd: number) => {
-    const safeCurrent =
-      typeof editExpireTimestamp === "number" && !isNaN(editExpireTimestamp)
-        ? editExpireTimestamp
-        : Date.now();
-    const baseTime = safeCurrent > Date.now() ? safeCurrent : Date.now();
-    const updatedTime = baseTime + daysToAdd * 24 * 60 * 60 * 1000;
-    setEditExpireTimestamp(updatedTime);
+    const base = editExpireTimestamp > Date.now() ? editExpireTimestamp : Date.now();
+    setEditExpireTimestamp(base + daysToAdd * 86400000);
     setEditIsActive(true);
-    if (daysToAdd >= 7) {
-      setEditIsPremium(true);
-    }
+    if (daysToAdd >= 7) setEditIsPremium(true);
   };
 
   const handleSaveUserEdit = async () => {
     if (!editingUser) return;
-    const finalExpire =
-      typeof editExpireTimestamp === "number" && !isNaN(editExpireTimestamp)
-        ? editExpireTimestamp
-        : Date.now();
     await updateDoc(doc(db, "users", editingUser.tgId), {
       name: editName,
       isPremium: editIsPremium,
       isActive: editIsActive,
-      expireAt: finalExpire,
+      expireAt: editExpireTimestamp,
     });
     setEditingUser(null);
-    alert("User အချက်အလက်နှင့် သက်တမ်းကို ပြင်ဆင်ပြီးပါပြီ!");
+    alert("User အချက်အလက် ပြင်ဆင်ပြီးပါပြီ!");
   };
 
-  // Cleanup Inactive Users
   const handleCleanupInactiveUsers = async (inactiveDays: number) => {
-    const cutoff = Date.now() - inactiveDays * 24 * 60 * 60 * 1000;
-    const staleUsers = allUsers.filter((u) => {
-      if (adminIds.includes(u.tgId)) return false;
-      const lastSeen = u.lastActiveAt || u.expireAt || 0;
-      const expired = (u.expireAt || 0) < cutoff;
-      return lastSeen < cutoff && expired;
-    });
-
-    if (staleUsers.length === 0) {
-      alert(`ရက်ပေါင်း ${inactiveDays} ကျော် မသုံးဘဲ သက်တမ်းကုန်နေသော User မရှိပါ။`);
-      return;
-    }
-
-    if (
-      !confirm(
-        `ရက်ပေါင်း ${inactiveDays} ကျော် မသုံးဘဲ သက်တမ်းကုန်နေသော User (${staleUsers.length}) ဦးကို Server ဝန်ပေါ့စေရန် အပြီးဖျက်ပစ်မည်မှာ သေချာပါသလား?`
-      )
-    ) {
-      return;
-    }
-
+    const cutoff = Date.now() - inactiveDays * 86400000;
+    const stale = allUsers.filter(
+      (u) => !adminIds.includes(u.tgId) && (u.lastActiveAt || u.expireAt || 0) < cutoff && (u.expireAt || 0) < cutoff
+    );
+    if (stale.length === 0) return alert(`${inactiveDays} ရက်ကျော် မသုံးသူ မရှိပါ။`);
+    if (!confirm(`User (${stale.length}) ဦးကို ဖျက်ပစ်မည်မှာ သေချာပါသလား?`)) return;
     setCleaningUsers(true);
     try {
-      await Promise.all(staleUsers.map((u) => deleteDoc(doc(db, "users", u.tgId))));
-      alert(`✅ မသုံးတာကြာသော User (${staleUsers.length}) ဦးကို ရှင်းလင်းဖျက်သိမ်းပြီးပါပြီ!`);
-    } catch {
-      alert("ရှင်းလင်းမှု မအောင်မြင်ပါ။");
+      await Promise.all(stale.map((u) => deleteDoc(doc(db, "users", u.tgId))));
+      alert(`✅ User (${stale.length}) ဦးကို ရှင်းလင်းပြီးပါပြီ!`);
     } finally {
       setCleaningUsers(false);
     }
@@ -785,6 +722,7 @@ export default function KMMRVPNApp() {
 
   const adminFilteredServers = servers.filter((s) => {
     if (adminServerFilter === "all") return true;
+    if (adminServerFilter === "bot") return s.addedBy === "bot";
     if (adminServerFilter === "premium" || adminServerFilter === "trial") return s.tier === adminServerFilter;
     if (adminServerFilter === "outline" || adminServerFilter === "v2ray") return s.category === adminServerFilter;
     return s.country === adminServerFilter;
@@ -795,10 +733,8 @@ export default function KMMRVPNApp() {
   const onlineCount = allUsers.filter((u) => formatLastSeen(u.lastActiveAt).online).length;
 
   const filteredAdminUsers = allUsers.filter((u) => {
-    const matchesSearch =
-      u.name.toLowerCase().includes(userSearch.toLowerCase()) ||
-      u.tgId.includes(userSearch);
-    if (!matchesSearch) return false;
+    const match = u.name.toLowerCase().includes(userSearch.toLowerCase()) || u.tgId.includes(userSearch);
+    if (!match) return false;
     if (adminUserCategory === "vip") return u.isPremium;
     if (adminUserCategory === "trial") return !u.isPremium;
     if (adminUserCategory === "online") return formatLastSeen(u.lastActiveAt).online;
@@ -836,7 +772,6 @@ export default function KMMRVPNApp() {
           )}
         </div>
 
-        {/* User Info Card */}
         <div className="flex items-center gap-3.5 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
           <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-lg font-bold">
             {userProfile?.name?.charAt(0).toUpperCase() || "U"}
@@ -858,7 +793,6 @@ export default function KMMRVPNApp() {
       {/* TAB 1: HOME */}
       {activeTab === "home" && (
         <div className="px-5 mt-4 space-y-5">
-          {/* Outline vs V2Ray Switcher */}
           <div className="grid grid-cols-2 gap-2 p-1.5 bg-[#151e32] rounded-2xl border border-slate-800">
             <button
               onClick={() => setProtocol("outline")}
@@ -878,12 +812,9 @@ export default function KMMRVPNApp() {
             </button>
           </div>
 
-          {/* Selected Server */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                ချိတ်ဆက်ထားသော SERVER
-              </p>
+              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">ချိတ်ဆက်ထားသော SERVER</p>
               {userProfile?.isPremium && (
                 <button
                   onClick={async () => {
@@ -896,13 +827,11 @@ export default function KMMRVPNApp() {
                     const data = await res.json();
                     if (data.success) {
                       alert(`⚡ အမြန်ဆုံး Server (${data.server.flag} ${data.server.name} - ${data.server.latency}ms) သို့ ပြောင်းလဲပြီးပါပြီ!`);
-                    } else {
-                      alert(data.message || "ပြောင်းလဲ၍ မရပါ။");
                     }
                   }}
-                  className="text-[11px] font-bold text-amber-400 hover:text-amber-300 flex items-center gap-1"
+                  className="text-[11px] font-bold text-amber-400 hover:text-amber-300"
                 >
-                  <span>⚡ Auto-Switch (VIP)</span>
+                  ⚡ Auto-Switch (VIP)
                 </button>
               )}
             </div>
@@ -910,9 +839,7 @@ export default function KMMRVPNApp() {
               <div className="flex items-center gap-3.5">
                 <span className="text-3xl">{currentServer?.flag || "🌐"}</span>
                 <div>
-                  <h3 className="font-bold text-base">
-                    {currentServer ? currentServer.name : "Server မရွေးရသေးပါ"}
-                  </h3>
+                  <h3 className="font-bold text-base">{currentServer ? currentServer.name : "Server မရွေးရသေးပါ"}</h3>
                   <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5">
                     <span className={currentServer?.tier === "premium" ? "text-amber-400 font-semibold" : "text-cyan-400"}>
                       {currentServer?.tier === "premium" ? "Premium" : "Trial"}
@@ -934,89 +861,57 @@ export default function KMMRVPNApp() {
             </div>
           </div>
 
-          {/* Subscription Expire Card */}
           <div>
-            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-              လက်ရှိ PACKAGE & သက်တမ်း
-            </p>
-            <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="font-bold text-base">
-                    {isExpired
-                      ? "သက်တမ်းကုန်ဆုံးနေပါသည်"
-                      : userProfile?.isPremium
-                      ? "VIP Unlimited Plan"
-                      : "Free Trial Plan (3 Days)"}
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Exp:{" "}
-                    {userProfile
-                      ? new Date(userProfile.expireAt).toLocaleDateString("en-GB", {
-                          day: "numeric",
-                          month: "short",
-                          year: "numeric",
-                        })
-                      : "..."}
-                  </p>
-                </div>
-                <span
-                  className={`px-3 py-1 rounded-full text-xs font-bold ${
-                    isExpired ? "bg-rose-500/20 text-rose-400" : "bg-cyan-500/15 text-cyan-400"
-                  }`}
-                >
-                  {isExpired ? "Expired" : `${daysLeft} ရက် ကျန်`}
-                </span>
+            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">လက်ရှိ PACKAGE & သက်တမ်း</p>
+            <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-base">
+                  {isExpired ? "သက်တမ်းကုန်ဆုံးနေပါသည်" : userProfile?.isPremium ? "VIP Unlimited Plan" : "Free Trial Plan (3 Days)"}
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Exp:{" "}
+                  {userProfile
+                    ? new Date(userProfile.expireAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })
+                    : "..."}
+                </p>
               </div>
+              <span
+                className={`px-3 py-1 rounded-full text-xs font-bold ${
+                  isExpired ? "bg-rose-500/20 text-rose-400" : "bg-cyan-500/15 text-cyan-400"
+                }`}
+              >
+                {isExpired ? "Expired" : `${daysLeft} ရက် ကျန်`}
+              </span>
             </div>
           </div>
 
-          {/* Dynamic Access Key */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                သင်၏ ACCESS KEY
-              </p>
+              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">သင်၏ ACCESS KEY</p>
               <button
                 onClick={handleRegenerateKey}
                 disabled={isExpired || resetsRemaining <= 0}
                 className={`flex items-center gap-1 text-[11px] font-medium ${
-                  isExpired || resetsRemaining <= 0
-                    ? "text-slate-600 cursor-not-allowed opacity-60"
-                    : "text-amber-400 hover:text-amber-300"
+                  isExpired || resetsRemaining <= 0 ? "text-slate-600 cursor-not-allowed opacity-60" : "text-amber-400"
                 }`}
               >
                 <RefreshCw className="w-3 h-3" />
-                <span>
-                  {isExpired
-                    ? "Key အသစ်ထုတ်မည် (ပိတ်ထားသည်)"
-                    : `Key အသစ်ထုတ်မည် (${resetsRemaining}/3 ကျန်)`}
-                </span>
+                <span>{isExpired ? "ပိတ်ထားသည်" : `Key အသစ်ထုတ်မည် (${resetsRemaining}/3)`}</span>
               </button>
             </div>
 
             <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
               {isExpired ? (
                 <div className="bg-rose-500/10 border border-rose-500/30 p-3.5 rounded-xl text-center space-y-2">
-                  <p className="text-xs text-rose-400 font-semibold">
-                    ⛔ သက်တမ်းကုန်ဆုံးသွားပါသဖြင့် သင့် Key ကို ယာယီပိတ်ထားပါသည်။
-                  </p>
-                  <code className="block text-[11px] text-rose-300/80 font-mono bg-black/40 py-1.5 px-2 rounded">
-                    {`{"error":"Invalid or revoked key"}`}
-                  </code>
-                  <button
-                    onClick={() => setActiveTab("packages")}
-                    className="mt-1 px-4 py-2 rounded-lg bg-rose-500 text-white text-xs font-bold"
-                  >
+                  <p className="text-xs text-rose-400 font-semibold">⛔ သက်တမ်းကုန်ဆုံးသွားပါသဖြင့် Key ကို ပိတ်ထားပါသည်။</p>
+                  <button onClick={() => setActiveTab("packages")} className="px-4 py-2 rounded-lg bg-rose-500 text-white text-xs font-bold">
                     သက်တမ်းပြန်တိုးရန်
                   </button>
                 </div>
               ) : (
                 <>
                   <div className="flex items-start justify-between gap-2 bg-[#0b1120] p-3 rounded-xl border border-slate-800">
-                    <code className="text-xs text-slate-300 break-all font-mono leading-relaxed">
-                      {dynamicKey}
-                    </code>
+                    <code className="text-xs text-slate-300 break-all font-mono leading-relaxed">{dynamicKey}</code>
                     <button
                       onClick={handleCopyKey}
                       className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-medium text-cyan-400"
@@ -1025,7 +920,6 @@ export default function KMMRVPNApp() {
                       <span>{copied ? "ကူးပြီး" : "ကူးယူမည်"}</span>
                     </button>
                   </div>
-
                   <div className="flex items-center justify-between pt-1">
                     <button
                       onClick={() => {
@@ -1037,17 +931,12 @@ export default function KMMRVPNApp() {
                       <Share2 className="w-3.5 h-3.5" />
                       <span>Key မျှဝေမည်</span>
                     </button>
-
                     <button
-                      onClick={() =>
-                        handleContactAdmin(
-                          `မင်္ဂလာပါ Admin၊ ကျွန်တော့် VPN Key အသုံးပြုမရဖြစ်နေလို့ ကူညီစစ်ဆေးပေးပါခင်ဗျာ။ (User ID: ${tgUser?.id})`
-                        )
-                      }
-                      className="flex items-center gap-1.5 text-xs text-rose-400 hover:text-rose-300 font-medium"
+                      onClick={() => handleContactAdmin(`မင်္ဂလာပါ Admin၊ VPN Key စစ်ဆေးပေးပါခင်ဗျာ။ (ID: ${tgUser?.id})`)}
+                      className="flex items-center gap-1.5 text-xs text-rose-400 font-medium"
                     >
                       <MessageCircle className="w-3.5 h-3.5" />
-                      <span>Key သုံးမရပါက Admin ဆက်သွယ်ရန်</span>
+                      <span>Admin ဆက်သွယ်ရန်</span>
                     </button>
                   </div>
                 </>
@@ -1055,25 +944,14 @@ export default function KMMRVPNApp() {
             </div>
           </div>
 
-          {/* Primary Action Button */}
           {!isExpired && (
-            protocol === "outline" ? (
-              <button
-                onClick={handleOpenOutlineApp}
-                className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20"
-              >
-                <span>Outline တွင် Key ထည့်မည်</span>
-                <ExternalLink className="w-4 h-4" />
-              </button>
-            ) : (
-              <button
-                onClick={handleCopyKey}
-                className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20"
-              >
-                <span>V2Ray Subscription Link ကူးယူမည်</span>
-                <Copy className="w-4 h-4" />
-              </button>
-            )
+            <button
+              onClick={protocol === "outline" ? handleOpenOutlineApp : handleCopyKey}
+              className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20"
+            >
+              <span>{protocol === "outline" ? "Outline တွင် Key ထည့်မည်" : "V2Ray Subscription Link ကူးယူမည်"}</span>
+              {protocol === "outline" ? <ExternalLink className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+            </button>
           )}
         </div>
       )}
@@ -1086,17 +964,13 @@ export default function KMMRVPNApp() {
             <div className="flex gap-1.5 bg-[#151e32] p-1 rounded-xl border border-slate-800">
               <button
                 onClick={() => setProtocol("outline")}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold ${
-                  protocol === "outline" ? "bg-[#2aa8ff] text-slate-950" : "text-slate-400"
-                }`}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold ${protocol === "outline" ? "bg-[#2aa8ff] text-slate-950" : "text-slate-400"}`}
               >
                 Outline
               </button>
               <button
                 onClick={() => setProtocol("v2ray")}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold ${
-                  protocol === "v2ray" ? "bg-[#2aa8ff] text-slate-950" : "text-slate-400"
-                }`}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold ${protocol === "v2ray" ? "bg-[#2aa8ff] text-slate-950" : "text-slate-400"}`}
               >
                 V2Ray
               </button>
@@ -1138,27 +1012,20 @@ export default function KMMRVPNApp() {
                               <div className="text-left">
                                 <p className="text-sm font-medium flex items-center gap-1.5">
                                   <span>{srv.name}</span>
-                                  {srv.tier === "premium" ? (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 font-bold">
-                                      VIP
-                                    </span>
-                                  ) : (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-400 font-bold">
-                                      TRIAL
-                                    </span>
-                                  )}
+                                  <span
+                                    className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                                      srv.tier === "premium" ? "bg-amber-500/20 text-amber-400" : "bg-cyan-500/20 text-cyan-400"
+                                    }`}
+                                  >
+                                    {srv.tier === "premium" ? "VIP" : "TRIAL"}
+                                  </span>
                                 </p>
                                 <p className="text-[11px] text-emerald-400">{srv.ping || 80} ms</p>
                               </div>
                             </div>
-
                             <span
                               className={`text-xs px-2.5 py-1 rounded-lg font-semibold ${
-                                locked
-                                  ? "bg-amber-500/20 text-amber-400"
-                                  : active
-                                  ? "bg-cyan-500/20 text-cyan-400"
-                                  : "bg-slate-800 text-slate-300"
+                                locked ? "bg-amber-500/20 text-amber-400" : active ? "bg-cyan-500/20 text-cyan-400" : "bg-slate-800 text-slate-300"
                               }`}
                             >
                               {locked ? "🔒 VIP Only" : active ? "လက်ရှိ" : "ချိတ်ဆက်မည်"}
@@ -1179,7 +1046,6 @@ export default function KMMRVPNApp() {
       {activeTab === "packages" && (
         <div className="px-5 mt-4 space-y-4">
           <h2 className="text-xl font-bold">ပက်ကေ့ချ်များ</h2>
-
           <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-2 text-xs text-slate-300">
             <p className="text-slate-400 font-semibold mb-1">PACKAGE တိုင်းတွင် ပါဝင်သည်များ:</p>
             <p className="flex items-center gap-2 text-cyan-400">
@@ -1201,18 +1067,14 @@ export default function KMMRVPNApp() {
                   key={pkg.id}
                   onClick={() => setSelectedPkgId(pkg.id)}
                   className={`p-4 rounded-2xl border cursor-pointer transition ${
-                    isSelected
-                      ? "bg-[#152542] border-[#2aa8ff] shadow-lg shadow-cyan-500/10"
-                      : "bg-[#151e32] border-slate-800"
+                    isSelected ? "bg-[#152542] border-[#2aa8ff] shadow-lg shadow-cyan-500/10" : "bg-[#151e32] border-slate-800"
                   }`}
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <h3 className="font-bold text-base">{pkg.name}</h3>
                       {pkg.badge && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-400 font-semibold">
-                          {pkg.badge}
-                        </span>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-400 font-semibold">{pkg.badge}</span>
                       )}
                     </div>
                     <div
@@ -1224,9 +1086,7 @@ export default function KMMRVPNApp() {
                     </div>
                   </div>
                   <p className="text-xs text-slate-400 mt-1">သက်တမ်း {pkg.days} ရက် • VIP Servers</p>
-                  <p className="text-lg font-bold text-white mt-2">
-                    {pkg.price.toLocaleString()} ကျပ်
-                  </p>
+                  <p className="text-lg font-bold text-white mt-2">{pkg.price.toLocaleString()} ကျပ်</p>
                 </div>
               );
             })}
@@ -1254,22 +1114,19 @@ export default function KMMRVPNApp() {
         <div className="px-5 mt-4 space-y-5">
           <h2 className="text-xl font-bold text-cyan-400">Admin Control Panel</h2>
 
-          {/* Admin Sub-Menu */}
           <div className="flex gap-1.5 overflow-x-auto pb-1">
             {[
               { id: "servers", label: "Servers" },
               { id: "users", label: "Users" },
               { id: "packages", label: "Packages" },
               { id: "broadcast", label: "Bot Msg" },
-              { id: "settings", label: "Links & Admins" },
+              { id: "settings", label: "Links & Bot Auto" },
             ].map((item) => (
               <button
                 key={item.id}
                 onClick={() => setAdminSection(item.id as any)}
                 className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 ${
-                  adminSection === item.id
-                    ? "bg-cyan-500 text-slate-950"
-                    : "bg-[#151e32] text-slate-400 border border-slate-800"
+                  adminSection === item.id ? "bg-cyan-500 text-slate-950" : "bg-[#151e32] text-slate-400 border border-slate-800"
                 }`}
               >
                 {item.label}
@@ -1277,144 +1134,185 @@ export default function KMMRVPNApp() {
             ))}
           </div>
 
-          {/* 1. SERVERS MANAGEMENT (With Duplicate Warning & Protection) */}
+          {/* 1. SERVERS */}
           {adminSection === "servers" && (
             <div className="space-y-4">
-              <form onSubmit={handleSaveServer} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
-                <h3 className="font-bold text-sm text-white">
-                  {editingServer ? "✏️ Server ပြင်ဆင်ရန်" : "➕ Server အသစ်ထည့်ရန်"}
-                </h3>
-                <textarea
-                  rows={2}
-                  value={newKeyInput}
-                  onChange={(e) => handleKeyPasteAutoFill(e.target.value)}
-                  placeholder="ss://... သို့မဟုတ် vless://... (Paste ချလိုက်ပါက # Tag ကို Auto ပြင်ပေးပါမည်)"
-                  className={`w-full bg-[#0b1120] border rounded-xl p-2.5 text-xs font-mono text-white ${
-                    existingDuplicateServer ? "border-rose-500" : "border-slate-700"
+              <div className="grid grid-cols-2 gap-1.5 bg-[#151e32] p-1 rounded-xl border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setServerAddMode("single");
+                    resetServerFormFields();
+                  }}
+                  className={`py-1.5 rounded-lg text-xs font-bold ${serverAddMode === "single" ? "bg-cyan-500 text-slate-950" : "text-slate-400"}`}
+                >
+                  ➕ တစ်ခုချင်း ထည့်ရန်
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setServerAddMode("bulk")}
+                  className={`py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 ${
+                    serverAddMode === "bulk" ? "bg-amber-400 text-slate-950" : "text-slate-400"
                   }`}
-                  required
-                />
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>အများကြီး တစ်ခါတည်း</span>
+                </button>
+              </div>
 
-                {/* Duplicate Server Alert Banner */}
-                {existingDuplicateServer && (
-                  <div className="bg-rose-500/15 border border-rose-500/40 rounded-xl p-2.5 flex items-start gap-2 text-rose-300 text-xs">
-                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-bold">⚠️ ဤ Server သည် ထည့်ပြီးသား ဖြစ်နေပါသည်!</p>
-                      <p className="text-[11px] text-rose-300/90 mt-0.5">
-                        ရှိပြီးသား အမည်: {existingDuplicateServer.flag} {existingDuplicateServer.name} (
-                        {existingDuplicateServer.tier.toUpperCase()})
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={newServerCategory}
-                    onChange={(e) => setNewServerCategory(e.target.value as any)}
-                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
-                  >
-                    <option value="outline">Outline</option>
-                    <option value="v2ray">V2Ray</option>
-                  </select>
-                  <select
-                    value={newServerTier}
-                    onChange={(e) => setNewServerTier(e.target.value as any)}
-                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
-                  >
-                    <option value="trial">Trial Server (Free)</option>
-                    <option value="premium">Premium Server (VIP)</option>
-                  </select>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={newServerFlag}
-                    onChange={(e) => setNewServerFlag(e.target.value)}
-                    placeholder="🇸🇬"
-                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
-                  />
-                  <input
-                    type="text"
-                    value={newServerCountry}
-                    onChange={(e) => setNewServerCountry(e.target.value)}
-                    placeholder="Country"
-                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+              {serverAddMode === "single" ? (
+                <form onSubmit={handleSaveServer} autoComplete="off" className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+                  <h3 className="font-bold text-sm text-white">{editingServer ? "✏️ Server ပြင်ဆင်ရန်" : "➕ Server အသစ်ထည့်ရန်"}</h3>
+                  <textarea
+                    rows={2}
+                    autoComplete="off"
+                    value={newKeyInput}
+                    onChange={(e) => handleKeyPasteAutoFill(e.target.value)}
+                    placeholder="ss://... သို့မဟုတ် vless://..."
+                    className={`w-full bg-[#0b1120] border rounded-xl p-2.5 text-xs font-mono text-white ${
+                      existingDuplicateServer ? "border-rose-500" : "border-slate-700"
+                    }`}
                     required
                   />
-                  <input
-                    type="number"
-                    value={newServerPing}
-                    onChange={(e) => setNewServerPing(Number(e.target.value))}
-                    placeholder="80 ms"
-                    className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
-                  />
-                </div>
-                <input
-                  type="text"
-                  value={newServerName}
-                  onChange={(e) => setNewServerName(e.target.value)}
-                  placeholder="Server Name (e.g. South Korea #1)"
-                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
-                  required
-                />
-                <div className="flex gap-2">
-                  {editingServer && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingServer(null);
-                        setNewKeyInput("");
-                      }}
-                      className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold"
-                    >
-                      Cancel
-                    </button>
+                  {existingDuplicateServer && (
+                    <div className="bg-rose-500/15 border border-rose-500/40 rounded-xl p-2.5 flex items-start gap-2 text-rose-300 text-xs">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-bold">⚠️ ဤ Server သည် ထည့်ပြီးသား ဖြစ်နေပါသည်!</p>
+                        <p className="text-[11px] mt-0.5">
+                          ရှိပြီးသား အမည်: {existingDuplicateServer.flag} {existingDuplicateServer.name}
+                        </p>
+                      </div>
+                    </div>
                   )}
-                  <button
-                    type="submit"
-                    disabled={Boolean(existingDuplicateServer)}
-                    className={`flex-1 py-2.5 rounded-xl font-bold text-xs ${
-                      existingDuplicateServer
-                        ? "bg-slate-700 text-slate-400 cursor-not-allowed"
-                        : "bg-cyan-500 text-slate-950"
-                    }`}
-                  >
-                    {existingDuplicateServer
-                      ? "ထည့်ပြီးသား Server ဖြစ်ပါသည်"
-                      : editingServer
-                      ? "Update Server"
-                      : "Add Server"}
-                  </button>
-                </div>
-              </form>
-
-              {/* Category Filter Tabs */}
-              <div className="flex gap-1.5 overflow-x-auto pb-1">
-                {["all", "premium", "trial", "outline", "v2ray", ...Array.from(new Set(servers.map((s) => s.country)))].map(
-                  (f) => (
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={newServerCategory}
+                      onChange={(e) => setNewServerCategory(e.target.value as any)}
+                      className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                    >
+                      <option value="outline">Outline</option>
+                      <option value="v2ray">V2Ray</option>
+                    </select>
+                    <select
+                      value={newServerTier}
+                      onChange={(e) => setNewServerTier(e.target.value as any)}
+                      className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                    >
+                      <option value="trial">Trial Server (Free)</option>
+                      <option value="premium">Premium Server (VIP)</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={newServerFlag}
+                      onChange={(e) => setNewServerFlag(e.target.value)}
+                      placeholder="🇸🇬"
+                      className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                    />
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={newServerCountry}
+                      onChange={(e) => setNewServerCountry(e.target.value)}
+                      placeholder="Country"
+                      className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                      required
+                    />
+                    <input
+                      type="number"
+                      autoComplete="off"
+                      value={newServerPing}
+                      onChange={(e) => setNewServerPing(Number(e.target.value))}
+                      placeholder="80"
+                      className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    autoComplete="off"
+                    value={newServerName}
+                    onChange={(e) => setNewServerName(e.target.value)}
+                    placeholder="Server Name (e.g. South Korea #1)"
+                    className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
+                    required
+                  />
+                  <div className="flex gap-2">
+                    {editingServer && (
+                      <button type="button" onClick={resetServerFormFields} className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold">
+                        Cancel
+                      </button>
+                    )}
                     <button
-                      key={f}
-                      onClick={() => setAdminServerFilter(f)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 uppercase ${
-                        adminServerFilter === f ? "bg-amber-400 text-slate-950" : "bg-slate-800 text-slate-300"
+                      type="submit"
+                      disabled={Boolean(existingDuplicateServer)}
+                      className={`flex-1 py-2.5 rounded-xl font-bold text-xs ${
+                        existingDuplicateServer ? "bg-slate-700 text-slate-400 cursor-not-allowed" : "bg-cyan-500 text-slate-950"
                       }`}
                     >
-                      {f}
+                      {existingDuplicateServer ? "ထည့်ပြီးသား Server ဖြစ်ပါသည်" : editingServer ? "Update Server" : "Add Server"}
                     </button>
-                  )
-                )}
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleBulkAddServers} autoComplete="off" className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+                  <h3 className="font-bold text-sm text-amber-400">📦 Link အများကြီး တစ်ခါတည်း ထည့်ရန်</h3>
+                  <textarea
+                    rows={5}
+                    value={bulkKeysText}
+                    onChange={(e) => setBulkKeysText(e.target.value)}
+                    placeholder="vless://... သို့မဟုတ် ss://... Link များစွာကို တစ်ခါတည်း Paste ချပါ..."
+                    className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs font-mono text-white"
+                    required
+                  />
+                  <div className="flex gap-2">
+                    <select
+                      value={bulkTier}
+                      onChange={(e) => setBulkTier(e.target.value as any)}
+                      className="bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                    >
+                      <option value="premium">Premium Server (VIP)</option>
+                      <option value="trial">Trial Server (Free)</option>
+                    </select>
+                    <button type="submit" disabled={bulkAdding} className="flex-1 py-2.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs">
+                      {bulkAdding ? "ထည့်သွင်းနေပါသည်..." : "အားလုံး Auto ခွဲထည့်မည်"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                {["all", "bot", "premium", "trial", "outline", "v2ray", ...Array.from(new Set(servers.map((s) => s.country)))].map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setAdminServerFilter(f)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 uppercase ${
+                      adminServerFilter === f ? "bg-amber-400 text-slate-950" : "bg-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {f === "bot" ? "🤖 Bot Auto" : f}
+                  </button>
+                ))}
               </div>
 
               <div className="space-y-2">
                 {adminFilteredServers.map((srv) => (
                   <div key={srv.id} className="bg-[#151e32] p-3 rounded-xl border border-slate-800 flex items-center justify-between">
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold">
-                        {srv.flag} {srv.name}{" "}
-                        <span className="text-[10px] text-amber-400 uppercase">[{srv.tier}]</span>{" "}
+                      <p className="text-xs font-bold flex items-center gap-1.5 flex-wrap">
+                        <span>
+                          {srv.flag} {srv.name}
+                        </span>
+                        <span className="text-[10px] text-amber-400 uppercase">[{srv.tier}]</span>
                         <span className="text-[10px] text-cyan-400 uppercase">[{srv.category}]</span>
+                        {srv.addedBy === "bot" && (
+                          <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40 font-bold">
+                            <Bot className="w-2.5 h-2.5" />
+                            BOT AUTO
+                          </span>
+                        )}
                       </p>
                       <p className="text-[10px] text-slate-400 truncate mt-0.5">{decodeURIComponent(srv.key)}</p>
                     </div>
@@ -1422,7 +1320,10 @@ export default function KMMRVPNApp() {
                       <button onClick={() => startEditServer(srv)} className="p-2 text-cyan-400 hover:bg-slate-800 rounded-lg">
                         <Edit3 className="w-4 h-4" />
                       </button>
-                      <button onClick={() => handleDeleteServer(srv.id)} className="p-2 text-rose-400 hover:bg-slate-800 rounded-lg">
+                      <button
+                        onClick={() => confirm("ဤ Server ကို ဖျက်မည်လား?") && deleteDoc(doc(db, "servers", srv.id))}
+                        className="p-2 text-rose-400 hover:bg-slate-800 rounded-lg"
+                      >
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
@@ -1432,70 +1333,53 @@ export default function KMMRVPNApp() {
             </div>
           )}
 
-          {/* 2. USERS MANAGEMENT */}
+          {/* 2. USERS */}
           {adminSection === "users" && (
             <div className="space-y-3">
-              {/* Inactive Users Cleanup Bar */}
               <div className="bg-[#151e32] p-3.5 rounded-2xl border border-slate-800 flex items-center justify-between gap-2">
                 <div className="text-xs">
                   <p className="font-bold text-slate-200 flex items-center gap-1.5">
                     <UserX className="w-4 h-4 text-rose-400" />
                     <span>မသုံးတာကြာသူများ ရှင်းလင်းရန်</span>
                   </p>
-                  <p className="text-[10px] text-slate-400 mt-0.5">Server ဝန်ပေါ့စေရန် Expired User ဟောင်းများ ဖျက်မည်</p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">Expired User ဟောင်းများ ဖျက်မည်</p>
                 </div>
                 <div className="flex gap-1.5 shrink-0">
                   <button
                     disabled={cleaningUsers}
                     onClick={() => handleCleanupInactiveUsers(30)}
-                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-[11px] font-bold"
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[11px] font-bold"
                   >
-                    &gt;30d ဖျက်မည်
+                    &gt;30d
                   </button>
                   <button
                     disabled={cleaningUsers}
                     onClick={() => handleCleanupInactiveUsers(60)}
-                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-[11px] font-bold"
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[11px] font-bold"
                   >
-                    &gt;60d ဖျက်မည်
+                    &gt;60d
                   </button>
                 </div>
               </div>
 
               <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
                 <div className="grid grid-cols-4 gap-1 bg-[#0b1120] p-1 rounded-xl border border-slate-800">
-                  <button
-                    onClick={() => setAdminUserCategory("all")}
-                    className={`py-1.5 rounded-lg text-[10px] font-bold transition ${
-                      adminUserCategory === "all" ? "bg-cyan-500 text-slate-950" : "text-slate-400"
-                    }`}
-                  >
-                    All ({allUsers.length})
-                  </button>
-                  <button
-                    onClick={() => setAdminUserCategory("online")}
-                    className={`py-1.5 rounded-lg text-[10px] font-bold transition ${
-                      adminUserCategory === "online" ? "bg-emerald-400 text-slate-950" : "text-slate-400"
-                    }`}
-                  >
-                    Online ({onlineCount})
-                  </button>
-                  <button
-                    onClick={() => setAdminUserCategory("vip")}
-                    className={`py-1.5 rounded-lg text-[10px] font-bold transition ${
-                      adminUserCategory === "vip" ? "bg-amber-400 text-slate-950" : "text-slate-400"
-                    }`}
-                  >
-                    VIP ({vipCount})
-                  </button>
-                  <button
-                    onClick={() => setAdminUserCategory("trial")}
-                    className={`py-1.5 rounded-lg text-[10px] font-bold transition ${
-                      adminUserCategory === "trial" ? "bg-sky-400 text-slate-950" : "text-slate-400"
-                    }`}
-                  >
-                    Trial ({trialCount})
-                  </button>
+                  {[
+                    { id: "all", label: `All (${allUsers.length})`, activeCls: "bg-cyan-500 text-slate-950" },
+                    { id: "online", label: `Online (${onlineCount})`, activeCls: "bg-emerald-400 text-slate-950" },
+                    { id: "vip", label: `VIP (${vipCount})`, activeCls: "bg-amber-400 text-slate-950" },
+                    { id: "trial", label: `Trial (${trialCount})`, activeCls: "bg-sky-400 text-slate-950" },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      onClick={() => setAdminUserCategory(tab.id as any)}
+                      className={`py-1.5 rounded-lg text-[10px] font-bold transition ${
+                        adminUserCategory === tab.id ? tab.activeCls : "text-slate-400"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
 
                 <div className="relative">
@@ -1518,36 +1402,28 @@ export default function KMMRVPNApp() {
                         <div>
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-xs font-bold">{u.name}</span>
-                            {status.online ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-semibold">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                Online
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-400 font-medium">
-                                <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
-                                {status.label}
-                              </span>
-                            )}
-                            {u.isPremium ? (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 font-bold">
-                                VIP
-                              </span>
-                            ) : (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400 font-bold">
-                                TRIAL
-                              </span>
-                            )}
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                                status.online ? "bg-emerald-500/20 text-emerald-400" : "bg-slate-800 text-slate-400"
+                              }`}
+                            >
+                              <span className={`w-1.5 h-1.5 rounded-full ${status.online ? "bg-emerald-400" : "bg-slate-500"}`} />
+                              {status.label}
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                                u.isPremium ? "bg-amber-500/20 text-amber-400" : "bg-sky-500/20 text-sky-400"
+                              }`}
+                            >
+                              {u.isPremium ? "VIP" : "TRIAL"}
+                            </span>
                           </div>
                           <p className="text-[10px] text-slate-400 mt-1">ID: {u.tgId}</p>
                           <p className={`text-[10px] ${uExpired ? "text-rose-400" : "text-emerald-400"}`}>
                             Exp: {new Date(u.expireAt || Date.now()).toLocaleDateString("en-GB")} {uExpired && "(Expired)"}
                           </p>
                         </div>
-                        <button
-                          onClick={() => openEditUserModal(u)}
-                          className="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-400 text-xs font-bold shrink-0"
-                        >
+                        <button onClick={() => openEditUserModal(u)} className="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-400 text-xs font-bold">
                           Edit
                         </button>
                       </div>
@@ -1558,7 +1434,7 @@ export default function KMMRVPNApp() {
             </div>
           )}
 
-          {/* 3. PACKAGES MANAGEMENT */}
+          {/* 3. PACKAGES */}
           {adminSection === "packages" && (
             <div className="space-y-4">
               <form onSubmit={handleSavePackage} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
@@ -1567,7 +1443,7 @@ export default function KMMRVPNApp() {
                   type="text"
                   value={pkgName}
                   onChange={(e) => setPkgName(e.target.value)}
-                  placeholder="Package Name (ဥပမာ - ၁ လစာ Package)"
+                  placeholder="Package Name"
                   className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
                   required
                 />
@@ -1593,7 +1469,6 @@ export default function KMMRVPNApp() {
                   Save Package
                 </button>
               </form>
-
               <div className="space-y-2">
                 {packages.map((p) => (
                   <div key={p.id} className="bg-[#151e32] p-3 rounded-xl border border-slate-800 flex items-center justify-between">
@@ -1625,24 +1500,21 @@ export default function KMMRVPNApp() {
             </div>
           )}
 
-          {/* 4. BOT BROADCAST MESSAGE (Opens URL as Mini App!) */}
+          {/* 4. BROADCAST */}
           {adminSection === "broadcast" && (
             <form onSubmit={handleSendBroadcast} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
               <h3 className="font-bold text-sm flex items-center gap-2">
                 <Send className="w-4 h-4 text-cyan-400" />
                 <span>Bot မှ User များထံ Message & Mini App Button ပို့ရန်</span>
               </h3>
-              <div>
-                <label className="text-xs text-slate-400 block mb-1">ပေးပို့မည့်သူ (ALL သို့မဟုတ် User ID)</label>
-                <input
-                  type="text"
-                  value={msgTarget}
-                  onChange={(e) => setMsgTarget(e.target.value)}
-                  placeholder="ALL (User အားလုံး) သို့မဟုတ် 8856358014"
-                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
-                  required
-                />
-              </div>
+              <input
+                type="text"
+                value={msgTarget}
+                onChange={(e) => setMsgTarget(e.target.value)}
+                placeholder="ALL သို့မဟုတ် User ID"
+                className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                required
+              />
               <textarea
                 rows={3}
                 value={msgBody}
@@ -1667,53 +1539,94 @@ export default function KMMRVPNApp() {
                   className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
                 />
               </div>
-              <p className="text-[10px] text-cyan-400/90">
-                💡 မှတ်ချက်: Link နေရာတွင် <code>https://kmmrvpn-two.vercel.app/</code> ထည့်ပို့ပါက Browser မပွင့်ဘဲ Telegram Mini App အဖြစ် တိုက်ရိုက်ပွင့်ပါမည်။
-              </p>
-              <button
-                type="submit"
-                disabled={sendingMsg}
-                className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
-              >
+              <button type="submit" disabled={sendingMsg} className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs">
                 {sendingMsg ? "ပေးပို့နေပါသည်..." : "Message ပေးပို့မည်"}
               </button>
             </form>
           )}
 
-          {/* 5. LINKS & MANAGE ADMINS */}
+          {/* 5. SETTINGS: EDITABLE CHANNEL LINK, SCRAPE INTERVAL HOURS & ADMINS */}
           {adminSection === "settings" && (
             <div className="space-y-4">
+              <form onSubmit={handleSaveScraperSettings} className="bg-[#151e32] p-4 rounded-2xl border border-purple-500/30 space-y-3">
+                <h3 className="font-bold text-sm text-purple-300 flex items-center gap-2">
+                  <Bot className="w-4 h-4" />
+                  <span>Channel မှ Server Auto-Grab (နာရီခြား Edit လုပ်ရန်)</span>
+                </h3>
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Server ယူမည့် Public Channel Link / Username</label>
+                  <input
+                    type="text"
+                    value={sourceChannelInput}
+                    onChange={(e) => setSourceChannelInput(e.target.value)}
+                    placeholder="https://t.me/channelname (သို့) @channelname"
+                    className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-400 flex items-center gap-1 mb-1">
+                    <Clock className="w-3.5 h-3.5 text-purple-400" />
+                    <span>ဘယ်နှစ်နာရီခြား တစ်ခါ Post ယူမလဲ? (နာရီသတ်မှတ်ရန်)</span>
+                  </label>
+                  <select
+                    value={scrapeIntervalHours}
+                    onChange={(e) => setScrapeIntervalHours(Number(e.target.value))}
+                    className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                  >
+                    <option value={1}>၁ နာရီခြား တစ်ခါ (တစ်ရက် ၂၄ ကြိမ်)</option>
+                    <option value={3}>၃ နာရီခြား တစ်ခါ (တစ်ရက် ၈ ကြိမ်)</option>
+                    <option value={4}>၄ နာရီခြား တစ်ခါ (တစ်ရက် ၆ ကြိမ်)</option>
+                    <option value={6}>၆ နာရီခြား တစ်ခါ (တစ်ရက် ၄ ကြိမ်)</option>
+                    <option value={8}>၈ နာရီခြား တစ်ခါ (တစ်ရက် ၃ ကြိမ်)</option>
+                    <option value={12}>၁၂ နာရီခြား တစ်ခါ (တစ်ရက် ၂ ကြိမ်)</option>
+                    <option value={24}>၂၄ နာရီခြား တစ်ခါ (တစ်ရက် ၁ ကြိမ်)</option>
+                  </select>
+                </div>
+                {lastScrapeAt > 0 && (
+                  <p className="text-[10px] text-slate-400">
+                    နောက်ဆုံး စစ်ဆေးခဲ့သည့်အချိန်: {new Date(lastScrapeAt).toLocaleString()}
+                  </p>
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="submit"
+                    disabled={savingScraperSettings}
+                    className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
+                  >
+                    {savingScraperSettings ? "Saving..." : "Save Channel & Hours"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scrapingNow}
+                    onClick={handleRunChannelScrapeNow}
+                    className="px-4 py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-white font-bold text-xs shrink-0"
+                  >
+                    {scrapingNow ? "စစ်နေသည်..." : "အခုစစ်မည်"}
+                  </button>
+                </div>
+              </form>
+
               <form onSubmit={handleSaveGlobalSettings} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
                 <h3 className="font-bold text-sm flex items-center gap-2">
                   <LinkIcon className="w-4 h-4 text-cyan-400" />
-                  <span>Channel Link & Admin Contact ပြင်ဆင်ရန်</span>
+                  <span>Force-Join Channel Link & Admin Username</span>
                 </h3>
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">
-                    Telegram Channel Invite Link (Join ရန် Link အစစ်)
-                  </label>
-                  <input
-                    type="url"
-                    value={editChannelLinkInput}
-                    onChange={(e) => setEditChannelLinkInput(e.target.value)}
-                    placeholder="https://t.me/+AbCdEfGhIjK..."
-                    className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">
-                    Admin Support Username (@ မပါဘဲ ရေးပါ)
-                  </label>
-                  <input
-                    type="text"
-                    value={editAdminUserInput}
-                    onChange={(e) => setEditAdminUserInput(e.target.value)}
-                    placeholder="Farah_VPN"
-                    className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
-                    required
-                  />
-                </div>
+                <input
+                  type="url"
+                  value={editChannelLinkInput}
+                  onChange={(e) => setEditChannelLinkInput(e.target.value)}
+                  placeholder="https://t.me/+AbCdEfGhIjK..."
+                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                  required
+                />
+                <input
+                  type="text"
+                  value={editAdminUserInput}
+                  onChange={(e) => setEditAdminUserInput(e.target.value)}
+                  placeholder="kmmrvpn"
+                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+                  required
+                />
                 <button type="submit" className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs">
                   Save Settings
                 </button>
@@ -1729,15 +1642,13 @@ export default function KMMRVPNApp() {
                     type="text"
                     value={newAdminIdInput}
                     onChange={(e) => setNewAdminIdInput(e.target.value)}
-                    placeholder="Telegram User ID ထည့်ပါ"
+                    placeholder="Telegram User ID"
                     className="flex-1 bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
                   />
                   <button
                     onClick={async () => {
                       if (!newAdminIdInput.trim()) return;
-                      await updateDoc(doc(db, "settings", "global"), {
-                        adminIds: arrayUnion(newAdminIdInput.trim()),
-                      });
+                      await updateDoc(doc(db, "settings", "global"), { adminIds: arrayUnion(newAdminIdInput.trim()) });
                       setNewAdminIdInput("");
                       alert("Admin အသစ် ထည့်သွင်းပြီးပါပြီ!");
                     }}
@@ -1746,7 +1657,6 @@ export default function KMMRVPNApp() {
                     Add
                   </button>
                 </div>
-
                 <div className="space-y-2 pt-2">
                   {adminIds.map((id) => (
                     <div key={id} className="flex items-center justify-between bg-[#0b1120] p-2.5 rounded-xl border border-slate-800">
@@ -1755,11 +1665,7 @@ export default function KMMRVPNApp() {
                       </span>
                       {id !== SUPER_ADMIN_ID && (
                         <button
-                          onClick={() =>
-                            updateDoc(doc(db, "settings", "global"), {
-                              adminIds: arrayRemove(id),
-                            })
-                          }
+                          onClick={() => updateDoc(doc(db, "settings", "global"), { adminIds: arrayRemove(id) })}
                           className="text-rose-400 text-xs"
                         >
                           Remove
@@ -1779,106 +1685,60 @@ export default function KMMRVPNApp() {
         <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
           <div className="bg-[#151e32] border border-slate-700 rounded-2xl p-5 w-full max-w-sm space-y-4">
             <h3 className="font-bold text-base">User ပြင်ဆင်ရန် ({editingUser.tgId})</h3>
-
-            <div>
-              <label className="text-xs text-slate-400 block mb-1">အမည် (Name)</label>
-              <input
-                type="text"
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
-              />
-            </div>
-
+            <input
+              type="text"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
+            />
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs text-slate-400">သက်တမ်းကုန်မည့်ရက် (Expire Date)</label>
+                <label className="text-xs text-slate-400">Expire Date</label>
                 <span className="text-xs font-bold text-cyan-400">
-                  {new Date(
-                    typeof editExpireTimestamp === "number" && !isNaN(editExpireTimestamp)
-                      ? editExpireTimestamp
-                      : Date.now()
-                  ).toLocaleDateString("en-GB", {
-                    day: "numeric",
-                    month: "short",
-                    year: "numeric",
-                  })}
+                  {new Date(editExpireTimestamp).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
                 </span>
               </div>
-
               <input
                 type="date"
                 value={toSafeDateInputValue(editExpireTimestamp)}
                 onChange={(e) => {
-                  const val = e.target.value;
-                  if (!val) {
-                    setEditExpireTimestamp(Date.now());
-                    return;
-                  }
-                  const parsed = new Date(`${val}T23:59:59`).getTime();
-                  if (!isNaN(parsed)) {
-                    setEditExpireTimestamp(parsed);
-                  }
+                  const p = new Date(`${e.target.value}T23:59:59`).getTime();
+                  if (!isNaN(p)) setEditExpireTimestamp(p);
                 }}
                 className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white mb-2.5"
               />
-
-              {/* Quick Extend Buttons */}
-              <div className="space-y-1.5">
-                <p className="text-[11px] text-slate-400 flex items-center gap-1">
-                  <CalendarPlus className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>သက်တမ်း အလွယ်တကူ ထပ်တိုးရန် (Quick Add):</span>
-                </p>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[
-                    { label: "+7 ရက်", days: 7 },
-                    { label: "+30 ရက်", days: 30 },
-                    { label: "+60 ရက်", days: 60 },
-                    { label: "+90 ရက်", days: 90 },
-                  ].map((btn) => (
-                    <button
-                      key={btn.days}
-                      type="button"
-                      onClick={() => handleQuickAddDays(btn.days)}
-                      className="py-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold text-[11px] transition"
-                    >
-                      {btn.label}
-                    </button>
-                  ))}
-                </div>
+              <p className="text-[11px] text-slate-400 flex items-center gap-1 mb-1.5">
+                <CalendarPlus className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Quick Add Days:</span>
+              </p>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[7, 30, 60, 90].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => handleQuickAddDays(d)}
+                    className="py-2 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-bold text-[11px]"
+                  >
+                    +{d} ရက်
+                  </button>
+                ))}
               </div>
             </div>
-
             <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800">
               <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editIsPremium}
-                  onChange={(e) => setEditIsPremium(e.target.checked)}
-                />
+                <input type="checkbox" checked={editIsPremium} onChange={(e) => setEditIsPremium(e.target.checked)} />
                 <span className="font-semibold text-amber-400">VIP Member</span>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editIsActive}
-                  onChange={(e) => setEditIsActive(e.target.checked)}
-                />
+                <input type="checkbox" checked={editIsActive} onChange={(e) => setEditIsActive(e.target.checked)} />
                 <span className="font-semibold text-emerald-400">Account Active</span>
               </label>
             </div>
-
             <div className="flex gap-2 pt-1">
-              <button
-                onClick={() => setEditingUser(null)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold"
-              >
+              <button onClick={() => setEditingUser(null)} className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold">
                 Cancel
               </button>
-              <button
-                onClick={handleSaveUserEdit}
-                className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold"
-              >
+              <button onClick={handleSaveUserEdit} className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold">
                 Save Changes
               </button>
             </div>
@@ -1890,40 +1750,29 @@ export default function KMMRVPNApp() {
       <div className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-[#0f172a]/95 backdrop-blur border-t border-slate-800 flex justify-around py-2.5 px-4 z-40">
         <button
           onClick={() => setActiveTab("home")}
-          className={`flex flex-col items-center gap-1 text-xs font-medium ${
-            activeTab === "home" ? "text-[#2aa8ff]" : "text-slate-400"
-          }`}
+          className={`flex flex-col items-center gap-1 text-xs font-medium ${activeTab === "home" ? "text-[#2aa8ff]" : "text-slate-400"}`}
         >
           <Home className="w-5 h-5" />
           <span>ပင်မ</span>
         </button>
-
         <button
           onClick={() => setActiveTab("servers")}
-          className={`flex flex-col items-center gap-1 text-xs font-medium ${
-            activeTab === "servers" ? "text-[#2aa8ff]" : "text-slate-400"
-          }`}
+          className={`flex flex-col items-center gap-1 text-xs font-medium ${activeTab === "servers" ? "text-[#2aa8ff]" : "text-slate-400"}`}
         >
           <Server className="w-5 h-5" />
           <span>ဆာဗာများ</span>
         </button>
-
         <button
           onClick={() => setActiveTab("packages")}
-          className={`flex flex-col items-center gap-1 text-xs font-medium ${
-            activeTab === "packages" ? "text-[#2aa8ff]" : "text-slate-400"
-          }`}
+          className={`flex flex-col items-center gap-1 text-xs font-medium ${activeTab === "packages" ? "text-[#2aa8ff]" : "text-slate-400"}`}
         >
           <Package className="w-5 h-5" />
           <span>ပက်ကေ့ချ်များ</span>
         </button>
-
         {isAdmin && (
           <button
             onClick={() => setActiveTab("admin")}
-            className={`flex flex-col items-center gap-1 text-xs font-medium ${
-              activeTab === "admin" ? "text-[#2aa8ff]" : "text-slate-400"
-            }`}
+            className={`flex flex-col items-center gap-1 text-xs font-medium ${activeTab === "admin" ? "text-[#2aa8ff]" : "text-slate-400"}`}
           >
             <Settings className="w-5 h-5" />
             <span>Admin</span>
