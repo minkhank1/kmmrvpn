@@ -21,6 +21,10 @@ export async function GET(
 
     const userDoc = usersSnap.docs[0];
     const userData = userDoc.data();
+
+    // Update lastActiveAt timestamp when user connects via Outline
+    await userDoc.ref.update({ lastActiveAt: Date.now() }).catch(() => {});
+
     const isExpired =
       !userData.isActive || Number(userData.expireAt || 0) < Date.now();
 
@@ -31,7 +35,6 @@ export async function GET(
     let selectedServerId = userData.selectedOutlineServerId;
     let rawKey = "";
 
-    // 1. Check user's selected server first
     if (selectedServerId) {
       const serverDoc = await adminDb.collection("servers").doc(selectedServerId).get();
       if (serverDoc.exists) {
@@ -43,9 +46,7 @@ export async function GET(
         ) {
           if (userData.isPremium) {
             const health = await isServerKeyAlive(sData.key);
-            if (health.alive) {
-              rawKey = sData.key;
-            }
+            if (health.alive) rawKey = sData.key;
           } else {
             rawKey = sData.key;
           }
@@ -53,7 +54,6 @@ export async function GET(
       }
     }
 
-    // 2. VIP Auto-Failover: If selected server is down, find an alive VIP server
     if (!rawKey && userData.isPremium) {
       const vipSnap = await adminDb
         .collection("servers")
@@ -73,7 +73,6 @@ export async function GET(
       }
     }
 
-    // 3. Default fallback to Free Trial Server
     if (!rawKey) {
       const trialSnap = await adminDb
         .collection("servers")
