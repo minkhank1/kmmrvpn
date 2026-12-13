@@ -35,6 +35,10 @@ export async function GET(
 
     const userDoc = usersSnap.docs[0];
     const userData = userDoc.data();
+
+    // Update lastActiveAt timestamp when V2Ray client fetches subscription
+    await userDoc.ref.update({ lastActiveAt: Date.now() }).catch(() => {});
+
     const isExpired =
       !userData.isActive || Number(userData.expireAt || 0) < Date.now();
 
@@ -45,7 +49,6 @@ export async function GET(
     const selectedServerId = userData.selectedV2rayServerId;
     let targetKey = "";
 
-    // 1. Check user's selected server
     if (selectedServerId) {
       const serverDoc = await adminDb.collection("servers").doc(selectedServerId).get();
       if (serverDoc.exists) {
@@ -57,9 +60,7 @@ export async function GET(
         ) {
           if (userData.isPremium) {
             const health = await isServerKeyAlive(sData.key);
-            if (health.alive) {
-              targetKey = sData.key.trim();
-            }
+            if (health.alive) targetKey = sData.key.trim();
           } else {
             targetKey = sData.key.trim();
           }
@@ -67,7 +68,6 @@ export async function GET(
       }
     }
 
-    // 2. VIP Auto-Failover: If selected server is down, automatically switch to an alive VIP server
     if (!targetKey && userData.isPremium) {
       const vipSnap = await adminDb
         .collection("servers")
@@ -87,7 +87,6 @@ export async function GET(
       }
     }
 
-    // 3. Default fallback to Free Trial Server
     if (!targetKey) {
       const trialSnap = await adminDb
         .collection("servers")
