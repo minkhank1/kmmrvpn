@@ -3,13 +3,52 @@ import { adminDb } from "@/lib/firebaseAdmin";
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN!;
 const CHANNEL_ID = process.env.TELEGRAM_CHANNEL_ID!;
+const MINI_APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://kmmrvpn-two.vercel.app/";
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
+
+    // A. Telegram Bot Webhook Update (/start command)
+    if (body.message) {
+      const chatId = body.message.chat?.id;
+      const text = (body.message.text || "").trim();
+      const firstName = body.message.from?.first_name || "User";
+
+      if (chatId && text.startsWith("/start")) {
+        const welcomeText =
+          `မင်္ဂလာပါ <b>${firstName}</b> 👋\n\n` +
+          `🛡️ <b>K-MMR VPN</b> မှ ကြိုဆိုပါတယ်။\n` +
+          `• မြန်နှုန်းမြင့် Outline နှင့် V2Ray Server များ\n` +
+          `• User အသစ်များအတွက် <b>၃ ရက် Free Trial</b>\n\n` +
+          `အောက်ပါ ခလုတ်ကို နှိပ်ပြီး VPN စတင်အသုံးပြုနိုင်ပါပြီ 👇`;
+
+        await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: welcomeText,
+            parse_mode: "HTML",
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  {
+                    text: "🚀 Open K-MMR VPN",
+                    web_app: { url: MINI_APP_URL },
+                  },
+                ],
+              ],
+            },
+          }),
+        });
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    // B. Internal Mini App API Actions
     const { action } = body;
 
-    // 1. Check Channel Membership
     if (action === "check_sub") {
       const { tgId } = body;
       if (!tgId) {
@@ -32,7 +71,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ isSubscribed: false, error: data.description });
     }
 
-    // 2. Send Message (Broadcast or Single User) with Mini App WebApp Button Support
     if (action === "send_message") {
       const { targetTgId, messageText, buttonText, buttonUrl } = body;
 
@@ -41,17 +79,13 @@ export async function POST(request: Request) {
       }
 
       let targetIds: string[] = [];
-
       if (targetTgId === "ALL") {
         const usersSnap = await adminDb.collection("users").get();
-        usersSnap.forEach((doc) => {
-          targetIds.push(doc.id);
-        });
+        usersSnap.forEach((doc) => targetIds.push(doc.id));
       } else {
         targetIds = [String(targetTgId).trim()];
       }
 
-      // If buttonUrl is a web app domain (not t.me), use web_app button so it opens as Telegram Mini App!
       let replyMarkup: any = undefined;
       if (buttonText && buttonUrl) {
         const cleanUrl = buttonUrl.trim();
@@ -74,9 +108,7 @@ export async function POST(request: Request) {
           text: messageText,
           parse_mode: "HTML",
         };
-        if (replyMarkup) {
-          payload.reply_markup = replyMarkup;
-        }
+        if (replyMarkup) payload.reply_markup = replyMarkup;
 
         const sendRes = await fetch(
           `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`,
