@@ -39,6 +39,8 @@ import {
   CheckCircle2,
   Link as LinkIcon,
   CalendarPlus,
+  UserX,
+  AlertTriangle,
 } from "lucide-react";
 
 interface ServerItem {
@@ -68,6 +70,7 @@ interface UserProfile {
   isPremium: boolean;
   isActive: boolean;
   expireAt: number;
+  lastActiveAt?: number;
   accessKeyToken: string;
   keyResetHistory?: number[];
   selectedOutlineServerId?: string;
@@ -85,7 +88,36 @@ function generateRandomToken() {
   return res;
 }
 
-// Extract flag emojis, auto-format # tag to "[Flag] Join Telegram @kmmrvpn [Flag]", and parse info
+// Normalize key without #tag to detect exact duplicate servers
+function getCanonicalKeyBase(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  const hashIdx = trimmed.indexOf("#");
+  return (hashIdx !== -1 ? trimmed.slice(0, hashIdx) : trimmed).trim();
+}
+
+function toSafeDateInputValue(ts: number | undefined): string {
+  const validTs = typeof ts === "number" && !isNaN(ts) && ts > 0 ? ts : Date.now();
+  const d = new Date(validTs);
+  if (isNaN(d.getTime())) return new Date().toISOString().split("T")[0];
+  return d.toISOString().split("T")[0];
+}
+
+function formatLastSeen(lastActiveAt?: number): { online: boolean; label: string } {
+  if (!lastActiveAt || isNaN(lastActiveAt)) {
+    return { online: false, label: "Offline" };
+  }
+  const diffMs = Date.now() - lastActiveAt;
+  if (diffMs < 5 * 60 * 1000) {
+    return { online: true, label: "Online" };
+  }
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 60) return { online: false, label: `${mins}m ago` };
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return { online: false, label: `${hours}h ago` };
+  const days = Math.floor(hours / 24);
+  return { online: false, label: `${days}d ago` };
+}
+
 function formatAndParseKey(rawKey: string) {
   const trimmed = rawKey.trim();
   const category: "outline" | "v2ray" = trimmed.startsWith("ss://")
@@ -105,11 +137,9 @@ function formatAndParseKey(rawKey: string) {
     }
   }
 
-  // Extract all regional indicator flag emojis (e.g., 🇰🇷, 🇸🇬)
   const flags = decodedTag.match(/[\uD83C][\uDDE6-\uDDFF][\uD83C][\uDDE6-\uDDFF]/g) || [];
   const primaryFlag = flags[0] || "🇸🇬";
 
-  // Build new tag keeping flags if present
   let newLabel = "Join Telegram @kmmrvpn";
   if (flags.length >= 2) {
     newLabel = `${flags[0]} Join Telegram @kmmrvpn ${flags[flags.length - 1]}`;
@@ -162,7 +192,8 @@ export default function KMMRVPNApp() {
   // Admin Sub-tabs & States
   const [adminSection, setAdminSection] = useState<"servers" | "users" | "packages" | "broadcast" | "settings">("servers");
   const [adminServerFilter, setAdminServerFilter] = useState<string>("all");
-  const [adminUserCategory, setAdminUserCategory] = useState<"all" | "vip" | "trial">("all");
+  const [adminUserCategory, setAdminUserCategory] = useState<"all" | "vip" | "trial" | "online">("all");
+  const [cleaningUsers, setCleaningUsers] = useState(false);
 
   // Add/Edit Server
   const [editingServer, setEditingServer] = useState<ServerItem | null>(null);
@@ -191,8 +222,8 @@ export default function KMMRVPNApp() {
   // Broadcast Admin
   const [msgTarget, setMsgTarget] = useState("ALL");
   const [msgBody, setMsgBody] = useState("");
-  const [msgBtnText, setMsgBtnText] = useState("");
-  const [msgBtnUrl, setMsgBtnUrl] = useState("");
+  const [msgBtnText, setMsgBtnText] = useState("🚀 K-MMR VPN ဖွင့်မည်");
+  const [msgBtnUrl, setMsgBtnUrl] = useState("https://kmmrvpn-two.vercel.app/");
   const [sendingMsg, setSendingMsg] = useState(false);
 
   // Global Settings & Admins Management
@@ -279,7 +310,7 @@ export default function KMMRVPNApp() {
     }
   }, [tgUser, isTelegramEnv, adminIds]);
 
-  // 4. Auto-Create New User with Unique Access Key Token
+  // 4. Auto-Create New User (3-Day Free Trial) & Heartbeat lastActiveAt
   useEffect(() => {
     if (!tgUser || !isTelegramEnv) return;
     const userRef = doc(db, "users", tgUser.id);
@@ -288,12 +319,14 @@ export default function KMMRVPNApp() {
       if (snap.exists()) {
         const data = snap.data() as UserProfile;
         if (!data.accessKeyToken) {
-          const newTok = generateRandomToken();
-          await updateDoc(userRef, { accessKeyToken: newTok });
+          await updateDoc(userRef, {
+            accessKeyToken: generateRandomToken(),
+            lastActiveAt: Date.now(),
+          });
         }
         setUserProfile(data);
       } else {
-        const defaultExpire = Date.now() + 3 * 24 * 60 * 60 * 1000;
+        const threeDaysTrialExpire = Date.now() + 3 * 24 * 60 * 60 * 1000;
         const autoToken = generateRandomToken();
         const newProfile: UserProfile = {
           tgId: tgUser.id,
@@ -301,7 +334,8 @@ export default function KMMRVPNApp() {
           username: tgUser.username || "",
           isPremium: adminIds.includes(tgUser.id),
           isActive: true,
-          expireAt: defaultExpire,
+          expireAt: threeDaysTrialExpire,
+          lastActiveAt: Date.now(),
           accessKeyToken: autoToken,
           keyResetHistory: [],
         };
@@ -310,7 +344,15 @@ export default function KMMRVPNApp() {
       }
     });
 
-    return () => unsub();
+    updateDoc(userRef, { lastActiveAt: Date.now() }).catch(() => {});
+    const heartbeat = setInterval(() => {
+      updateDoc(userRef, { lastActiveAt: Date.now() }).catch(() => {});
+    }, 2 * 60 * 1000);
+
+    return () => {
+      unsub();
+      clearInterval(heartbeat);
+    };
   }, [tgUser, isTelegramEnv]);
 
   // 5. Load Servers
@@ -398,7 +440,7 @@ export default function KMMRVPNApp() {
         </div>
         <h1 className="text-xl font-bold text-white">K-MMR VPN Channel Join ရန်လိုအပ်ပါသည်</h1>
         <p className="text-sm text-slate-400 mt-2 leading-relaxed">
-          Free VPN အသုံးပြုနိုင်ရန် ကျွန်ုပ်တို့၏ Official Telegram Channel ကို အရင်ဆုံး Subscribe (Join) ပြုလုပ်ပေးပါ။
+          Free VPN (၃ ရက်စာ) အသုံးပြုနိုင်ရန် ကျွန်ုပ်တို့၏ Official Telegram Channel ကို အရင်ဆုံး Subscribe (Join) ပြုလုပ်ပေးပါ။
         </p>
         <div className="w-full space-y-3 mt-6">
           <button
@@ -435,8 +477,8 @@ export default function KMMRVPNApp() {
     (s) => userProfile?.isPremium || s.tier === "trial"
   );
   const trialServers = filteredServers.filter((s) => s.tier === "trial");
-const currentServer =
-  availableUserServers.find((s) => s.id === selectedServerId) || trialServers[0];
+  const currentServer =
+    availableUserServers.find((s) => s.id === selectedServerId) || trialServers[0];
 
   const token = userProfile?.accessKeyToken || "";
   const dynamicKey =
@@ -521,7 +563,16 @@ const currentServer =
     }
   };
 
-  // Admin Server Handlers (Auto-rewrite # fragment keeping flags)
+  // Duplicate server detector (compares canonical URI without #tag)
+  const existingDuplicateServer = newKeyInput.trim()
+    ? servers.find(
+        (s) =>
+          s.id !== editingServer?.id &&
+          getCanonicalKeyBase(s.key) === getCanonicalKeyBase(newKeyInput)
+      )
+    : undefined;
+
+  // Admin Server Handlers
   const handleKeyPasteAutoFill = (val: string) => {
     if (val.startsWith("ss://") || val.startsWith("vless://") || val.startsWith("vmess://")) {
       const parsed = formatAndParseKey(val);
@@ -540,6 +591,15 @@ const currentServer =
   const handleSaveServer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newKeyInput.trim()) return;
+
+    // Prevent duplicate server entry
+    if (existingDuplicateServer) {
+      alert(
+        `⚠️ ဤ Server သည် ထည့်ပြီးသား ဖြစ်နေပါသည်!\n\nServer အမည်: ${existingDuplicateServer.flag} ${existingDuplicateServer.name} [${existingDuplicateServer.tier.toUpperCase()}]`
+      );
+      return;
+    }
+
     const parsed = formatAndParseKey(newKeyInput);
     const payload = {
       name: newServerName.trim(),
@@ -649,12 +709,16 @@ const currentServer =
     setEditName(u.name);
     setEditIsPremium(u.isPremium);
     setEditIsActive(u.isActive);
-    setEditExpireTimestamp(u.expireAt || Date.now());
+    const validExpire = typeof u.expireAt === "number" && !isNaN(u.expireAt) ? u.expireAt : Date.now();
+    setEditExpireTimestamp(validExpire);
   };
 
   const handleQuickAddDays = (daysToAdd: number) => {
-    // If already expired, add days starting from now; if still active, add onto remaining expiry
-    const baseTime = editExpireTimestamp > Date.now() ? editExpireTimestamp : Date.now();
+    const safeCurrent =
+      typeof editExpireTimestamp === "number" && !isNaN(editExpireTimestamp)
+        ? editExpireTimestamp
+        : Date.now();
+    const baseTime = safeCurrent > Date.now() ? safeCurrent : Date.now();
     const updatedTime = baseTime + daysToAdd * 24 * 60 * 60 * 1000;
     setEditExpireTimestamp(updatedTime);
     setEditIsActive(true);
@@ -665,14 +729,52 @@ const currentServer =
 
   const handleSaveUserEdit = async () => {
     if (!editingUser) return;
+    const finalExpire =
+      typeof editExpireTimestamp === "number" && !isNaN(editExpireTimestamp)
+        ? editExpireTimestamp
+        : Date.now();
     await updateDoc(doc(db, "users", editingUser.tgId), {
       name: editName,
       isPremium: editIsPremium,
       isActive: editIsActive,
-      expireAt: editExpireTimestamp,
+      expireAt: finalExpire,
     });
     setEditingUser(null);
     alert("User အချက်အလက်နှင့် သက်တမ်းကို ပြင်ဆင်ပြီးပါပြီ!");
+  };
+
+  // Cleanup Inactive Users
+  const handleCleanupInactiveUsers = async (inactiveDays: number) => {
+    const cutoff = Date.now() - inactiveDays * 24 * 60 * 60 * 1000;
+    const staleUsers = allUsers.filter((u) => {
+      if (adminIds.includes(u.tgId)) return false;
+      const lastSeen = u.lastActiveAt || u.expireAt || 0;
+      const expired = (u.expireAt || 0) < cutoff;
+      return lastSeen < cutoff && expired;
+    });
+
+    if (staleUsers.length === 0) {
+      alert(`ရက်ပေါင်း ${inactiveDays} ကျော် မသုံးဘဲ သက်တမ်းကုန်နေသော User မရှိပါ။`);
+      return;
+    }
+
+    if (
+      !confirm(
+        `ရက်ပေါင်း ${inactiveDays} ကျော် မသုံးဘဲ သက်တမ်းကုန်နေသော User (${staleUsers.length}) ဦးကို Server ဝန်ပေါ့စေရန် အပြီးဖျက်ပစ်မည်မှာ သေချာပါသလား?`
+      )
+    ) {
+      return;
+    }
+
+    setCleaningUsers(true);
+    try {
+      await Promise.all(staleUsers.map((u) => deleteDoc(doc(db, "users", u.tgId))));
+      alert(`✅ မသုံးတာကြာသော User (${staleUsers.length}) ဦးကို ရှင်းလင်းဖျက်သိမ်းပြီးပါပြီ!`);
+    } catch {
+      alert("ရှင်းလင်းမှု မအောင်မြင်ပါ။");
+    } finally {
+      setCleaningUsers(false);
+    }
   };
 
   const groupedByCountry = filteredServers.reduce((acc, srv) => {
@@ -690,6 +792,7 @@ const currentServer =
 
   const vipCount = allUsers.filter((u) => u.isPremium).length;
   const trialCount = allUsers.filter((u) => !u.isPremium).length;
+  const onlineCount = allUsers.filter((u) => formatLastSeen(u.lastActiveAt).online).length;
 
   const filteredAdminUsers = allUsers.filter((u) => {
     const matchesSearch =
@@ -698,6 +801,7 @@ const currentServer =
     if (!matchesSearch) return false;
     if (adminUserCategory === "vip") return u.isPremium;
     if (adminUserCategory === "trial") return !u.isPremium;
+    if (adminUserCategory === "online") return formatLastSeen(u.lastActiveAt).online;
     return true;
   });
 
@@ -742,7 +846,7 @@ const currentServer =
             <h2 className="font-bold text-base truncate">{userProfile?.name}</h2>
             <div className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30">
               <Crown className="w-3.5 h-3.5" />
-              <span>{userProfile?.isPremium ? "VIP Premium" : "Free Trial User"}</span>
+              <span>{userProfile?.isPremium ? "VIP Premium" : "Free Trial (3 Days)"}</span>
             </div>
           </div>
           <div className="text-right text-xs text-slate-400">
@@ -776,9 +880,32 @@ const currentServer =
 
           {/* Selected Server */}
           <div>
-            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-              ချိတ်ဆက်ထားသော SERVER
-            </p>
+            <div className="flex items-center justify-between mb-2">
+              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                ချိတ်ဆက်ထားသော SERVER
+              </p>
+              {userProfile?.isPremium && (
+                <button
+                  onClick={async () => {
+                    if (!tgUser) return;
+                    const res = await fetch("/api/health", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ tgId: tgUser.id, protocol }),
+                    });
+                    const data = await res.json();
+                    if (data.success) {
+                      alert(`⚡ အမြန်ဆုံး Server (${data.server.flag} ${data.server.name} - ${data.server.latency}ms) သို့ ပြောင်းလဲပြီးပါပြီ!`);
+                    } else {
+                      alert(data.message || "ပြောင်းလဲ၍ မရပါ။");
+                    }
+                  }}
+                  className="text-[11px] font-bold text-amber-400 hover:text-amber-300 flex items-center gap-1"
+                >
+                  <span>⚡ Auto-Switch (VIP)</span>
+                </button>
+              )}
+            </div>
             <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-3.5">
                 <span className="text-3xl">{currentServer?.flag || "🌐"}</span>
@@ -820,7 +947,7 @@ const currentServer =
                       ? "သက်တမ်းကုန်ဆုံးနေပါသည်"
                       : userProfile?.isPremium
                       ? "VIP Unlimited Plan"
-                      : "Free Trial Plan"}
+                      : "Free Trial Plan (3 Days)"}
                   </h3>
                   <p className="text-xs text-slate-400 mt-1">
                     Exp:{" "}
@@ -1150,7 +1277,7 @@ const currentServer =
             ))}
           </div>
 
-          {/* 1. SERVERS MANAGEMENT */}
+          {/* 1. SERVERS MANAGEMENT (With Duplicate Warning & Protection) */}
           {adminSection === "servers" && (
             <div className="space-y-4">
               <form onSubmit={handleSaveServer} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
@@ -1162,9 +1289,26 @@ const currentServer =
                   value={newKeyInput}
                   onChange={(e) => handleKeyPasteAutoFill(e.target.value)}
                   placeholder="ss://... သို့မဟုတ် vless://... (Paste ချလိုက်ပါက # Tag ကို Auto ပြင်ပေးပါမည်)"
-                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs font-mono text-white"
+                  className={`w-full bg-[#0b1120] border rounded-xl p-2.5 text-xs font-mono text-white ${
+                    existingDuplicateServer ? "border-rose-500" : "border-slate-700"
+                  }`}
                   required
                 />
+
+                {/* Duplicate Server Alert Banner */}
+                {existingDuplicateServer && (
+                  <div className="bg-rose-500/15 border border-rose-500/40 rounded-xl p-2.5 flex items-start gap-2 text-rose-300 text-xs">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold">⚠️ ဤ Server သည် ထည့်ပြီးသား ဖြစ်နေပါသည်!</p>
+                      <p className="text-[11px] text-rose-300/90 mt-0.5">
+                        ရှိပြီးသား အမည်: {existingDuplicateServer.flag} {existingDuplicateServer.name} (
+                        {existingDuplicateServer.tier.toUpperCase()})
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2">
                   <select
                     value={newServerCategory}
@@ -1228,8 +1372,20 @@ const currentServer =
                       Cancel
                     </button>
                   )}
-                  <button type="submit" className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs">
-                    {editingServer ? "Update Server" : "Add Server"}
+                  <button
+                    type="submit"
+                    disabled={Boolean(existingDuplicateServer)}
+                    className={`flex-1 py-2.5 rounded-xl font-bold text-xs ${
+                      existingDuplicateServer
+                        ? "bg-slate-700 text-slate-400 cursor-not-allowed"
+                        : "bg-cyan-500 text-slate-950"
+                    }`}
+                  >
+                    {existingDuplicateServer
+                      ? "ထည့်ပြီးသား Server ဖြစ်ပါသည်"
+                      : editingServer
+                      ? "Update Server"
+                      : "Add Server"}
                   </button>
                 </div>
               </form>
@@ -1276,80 +1432,128 @@ const currentServer =
             </div>
           )}
 
-          {/* 2. USERS MANAGEMENT (VIP vs Free Trial Categories) */}
+          {/* 2. USERS MANAGEMENT */}
           {adminSection === "users" && (
-            <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
-              {/* Category Filter Pills */}
-              <div className="grid grid-cols-3 gap-1.5 bg-[#0b1120] p-1 rounded-xl border border-slate-800">
-                <button
-                  onClick={() => setAdminUserCategory("all")}
-                  className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
-                    adminUserCategory === "all" ? "bg-cyan-500 text-slate-950" : "text-slate-400"
-                  }`}
-                >
-                  All ({allUsers.length})
-                </button>
-                <button
-                  onClick={() => setAdminUserCategory("vip")}
-                  className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
-                    adminUserCategory === "vip" ? "bg-amber-400 text-slate-950" : "text-slate-400"
-                  }`}
-                >
-                  VIP Users ({vipCount})
-                </button>
-                <button
-                  onClick={() => setAdminUserCategory("trial")}
-                  className={`py-1.5 rounded-lg text-[11px] font-bold transition ${
-                    adminUserCategory === "trial" ? "bg-sky-400 text-slate-950" : "text-slate-400"
-                  }`}
-                >
-                  Free Trial ({trialCount})
-                </button>
+            <div className="space-y-3">
+              {/* Inactive Users Cleanup Bar */}
+              <div className="bg-[#151e32] p-3.5 rounded-2xl border border-slate-800 flex items-center justify-between gap-2">
+                <div className="text-xs">
+                  <p className="font-bold text-slate-200 flex items-center gap-1.5">
+                    <UserX className="w-4 h-4 text-rose-400" />
+                    <span>မသုံးတာကြာသူများ ရှင်းလင်းရန်</span>
+                  </p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">Server ဝန်ပေါ့စေရန် Expired User ဟောင်းများ ဖျက်မည်</p>
+                </div>
+                <div className="flex gap-1.5 shrink-0">
+                  <button
+                    disabled={cleaningUsers}
+                    onClick={() => handleCleanupInactiveUsers(30)}
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-[11px] font-bold"
+                  >
+                    &gt;30d ဖျက်မည်
+                  </button>
+                  <button
+                    disabled={cleaningUsers}
+                    onClick={() => handleCleanupInactiveUsers(60)}
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-[11px] font-bold"
+                  >
+                    &gt;60d ဖျက်မည်
+                  </button>
+                </div>
               </div>
 
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                <input
-                  type="text"
-                  value={userSearch}
-                  onChange={(e) => setUserSearch(e.target.value)}
-                  placeholder="User Name သို့မဟုတ် ID ရှာရန်..."
-                  className="w-full bg-[#0b1120] border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white"
-                />
-              </div>
+              <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+                <div className="grid grid-cols-4 gap-1 bg-[#0b1120] p-1 rounded-xl border border-slate-800">
+                  <button
+                    onClick={() => setAdminUserCategory("all")}
+                    className={`py-1.5 rounded-lg text-[10px] font-bold transition ${
+                      adminUserCategory === "all" ? "bg-cyan-500 text-slate-950" : "text-slate-400"
+                    }`}
+                  >
+                    All ({allUsers.length})
+                  </button>
+                  <button
+                    onClick={() => setAdminUserCategory("online")}
+                    className={`py-1.5 rounded-lg text-[10px] font-bold transition ${
+                      adminUserCategory === "online" ? "bg-emerald-400 text-slate-950" : "text-slate-400"
+                    }`}
+                  >
+                    Online ({onlineCount})
+                  </button>
+                  <button
+                    onClick={() => setAdminUserCategory("vip")}
+                    className={`py-1.5 rounded-lg text-[10px] font-bold transition ${
+                      adminUserCategory === "vip" ? "bg-amber-400 text-slate-950" : "text-slate-400"
+                    }`}
+                  >
+                    VIP ({vipCount})
+                  </button>
+                  <button
+                    onClick={() => setAdminUserCategory("trial")}
+                    className={`py-1.5 rounded-lg text-[10px] font-bold transition ${
+                      adminUserCategory === "trial" ? "bg-sky-400 text-slate-950" : "text-slate-400"
+                    }`}
+                  >
+                    Trial ({trialCount})
+                  </button>
+                </div>
 
-              <div className="space-y-2 max-h-96 overflow-y-auto">
-                {filteredAdminUsers.map((u) => {
-                  const uExpired = u.expireAt < Date.now() || !u.isActive;
-                  return (
-                    <div key={u.tgId} className="bg-[#0b1120] p-3 rounded-xl border border-slate-800 flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-bold flex items-center gap-1.5">
-                          <span>{u.name}</span>
-                          {u.isPremium ? (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 font-bold">
-                              VIP
-                            </span>
-                          ) : (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400 font-bold">
-                              TRIAL
-                            </span>
-                          )}
-                        </p>
-                        <p className="text-[10px] text-slate-400 mt-0.5">ID: {u.tgId}</p>
-                        <p className={`text-[10px] ${uExpired ? "text-rose-400" : "text-emerald-400"}`}>
-                          Exp: {new Date(u.expireAt).toLocaleDateString("en-GB")} {uExpired && "(Expired)"}
-                        </p>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="User Name သို့မဟုတ် ID ရှာရန်..."
+                    className="w-full bg-[#0b1120] border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white"
+                  />
+                </div>
+
+                <div className="space-y-2 max-h-96 overflow-y-auto">
+                  {filteredAdminUsers.map((u) => {
+                    const uExpired = (u.expireAt || 0) < Date.now() || !u.isActive;
+                    const status = formatLastSeen(u.lastActiveAt);
+                    return (
+                      <div key={u.tgId} className="bg-[#0b1120] p-3 rounded-xl border border-slate-800 flex items-center justify-between">
+                        <div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-bold">{u.name}</span>
+                            {status.online ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-semibold">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                Online
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-400 font-medium">
+                                <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
+                                {status.label}
+                              </span>
+                            )}
+                            {u.isPremium ? (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 font-bold">
+                                VIP
+                              </span>
+                            ) : (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400 font-bold">
+                                TRIAL
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-400 mt-1">ID: {u.tgId}</p>
+                          <p className={`text-[10px] ${uExpired ? "text-rose-400" : "text-emerald-400"}`}>
+                            Exp: {new Date(u.expireAt || Date.now()).toLocaleDateString("en-GB")} {uExpired && "(Expired)"}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => openEditUserModal(u)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-400 text-xs font-bold shrink-0"
+                        >
+                          Edit
+                        </button>
                       </div>
-                      <button
-                        onClick={() => openEditUserModal(u)}
-                        className="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-400 text-xs font-bold"
-                      >
-                        Edit
-                      </button>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}
@@ -1421,12 +1625,12 @@ const currentServer =
             </div>
           )}
 
-          {/* 4. BOT BROADCAST MESSAGE */}
+          {/* 4. BOT BROADCAST MESSAGE (Opens URL as Mini App!) */}
           {adminSection === "broadcast" && (
             <form onSubmit={handleSendBroadcast} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
               <h3 className="font-bold text-sm flex items-center gap-2">
                 <Send className="w-4 h-4 text-cyan-400" />
-                <span>Bot မှ User များထံ Message & Button ပို့ရန်</span>
+                <span>Bot မှ User များထံ Message & Mini App Button ပို့ရန်</span>
               </h3>
               <div>
                 <label className="text-xs text-slate-400 block mb-1">ပေးပို့မည့်သူ (ALL သို့မဟုတ် User ID)</label>
@@ -1452,17 +1656,20 @@ const currentServer =
                   type="text"
                   value={msgBtnText}
                   onChange={(e) => setMsgBtnText(e.target.value)}
-                  placeholder="Button စာသား (Optional)"
+                  placeholder="Button စာသား"
                   className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
                 />
                 <input
                   type="url"
                   value={msgBtnUrl}
                   onChange={(e) => setMsgBtnUrl(e.target.value)}
-                  placeholder="https://t.me/..."
+                  placeholder="https://kmmrvpn-two.vercel.app/"
                   className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
                 />
               </div>
+              <p className="text-[10px] text-cyan-400/90">
+                💡 မှတ်ချက်: Link နေရာတွင် <code>https://kmmrvpn-two.vercel.app/</code> ထည့်ပို့ပါက Browser မပွင့်ဘဲ Telegram Mini App အဖြစ် တိုက်ရိုက်ပွင့်ပါမည်။
+              </p>
               <button
                 type="submit"
                 disabled={sendingMsg}
@@ -1567,7 +1774,7 @@ const currentServer =
         </div>
       )}
 
-      {/* User Edit Modal with Quick +Days Extend */}
+      {/* User Edit Modal */}
       {editingUser && (
         <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
           <div className="bg-[#151e32] border border-slate-700 rounded-2xl p-5 w-full max-w-sm space-y-4">
@@ -1587,7 +1794,11 @@ const currentServer =
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-xs text-slate-400">သက်တမ်းကုန်မည့်ရက် (Expire Date)</label>
                 <span className="text-xs font-bold text-cyan-400">
-                  {new Date(editExpireTimestamp).toLocaleDateString("en-GB", {
+                  {new Date(
+                    typeof editExpireTimestamp === "number" && !isNaN(editExpireTimestamp)
+                      ? editExpireTimestamp
+                      : Date.now()
+                  ).toLocaleDateString("en-GB", {
                     day: "numeric",
                     month: "short",
                     year: "numeric",
@@ -1597,10 +1808,18 @@ const currentServer =
 
               <input
                 type="date"
-                value={new Date(editExpireTimestamp).toISOString().split("T")[0]}
-                onChange={(e) =>
-                  setEditExpireTimestamp(new Date(e.target.value + "T23:59:59").getTime())
-                }
+                value={toSafeDateInputValue(editExpireTimestamp)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!val) {
+                    setEditExpireTimestamp(Date.now());
+                    return;
+                  }
+                  const parsed = new Date(`${val}T23:59:59`).getTime();
+                  if (!isNaN(parsed)) {
+                    setEditExpireTimestamp(parsed);
+                  }
+                }}
                 className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white mb-2.5"
               />
 
