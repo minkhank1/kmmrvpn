@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
 import { extractAllKeysFromText, getCanonicalKeyBase } from "@/lib/keyParser";
+import { extractHostPortFromKey, lookupGeoByHost } from "@/lib/serverGeoHealth";
 
 export async function GET(request: Request) {
   try {
@@ -12,7 +13,7 @@ export async function GET(request: Request) {
     const settingsData = settingsSnap.data() || {};
 
     const sourceChannel = settingsData.sourceChannelUsername || "";
-    const intervalHours = Number(settingsData.scrapeIntervalHours) || 6; // Default 6 hours (4 times/day)
+    const intervalHours = Number(settingsData.scrapeIntervalHours) || 6;
     const lastScrapeAt = Number(settingsData.lastScrapeAt) || 0;
 
     if (!sourceChannel) {
@@ -22,7 +23,6 @@ export async function GET(request: Request) {
       );
     }
 
-    // Respect admin-configured interval unless manually forced
     const intervalMs = intervalHours * 60 * 60 * 1000;
     if (!isForce && lastScrapeAt > 0 && Date.now() - lastScrapeAt < intervalMs - 5 * 60 * 1000) {
       const nextRunMins = Math.ceil((intervalMs - (Date.now() - lastScrapeAt)) / 60000);
@@ -44,14 +44,12 @@ export async function GET(request: Request) {
       return NextResponse.json(
         {
           success: false,
-          message:
-            "Public Channel Username သို့မဟုတ် https://t.me/channelname ဖြစ်ရန်လိုအပ်ပါသည် (Private Invite Link +... ကို Bot Admin မပေးဘဲ ဖတ်၍မရပါ)။",
+          message: "Public Channel Username သို့မဟုတ် https://t.me/channelname ဖြစ်ရန်လိုအပ်ပါသည်။",
         },
         { status: 400 }
       );
     }
 
-    // Fetch Telegram Public Web Preview (Works without Bot being Admin!)
     const webPreviewUrl = `https://t.me/s/${cleanUsername}`;
     const res = await fetch(webPreviewUrl, {
       headers: {
@@ -68,8 +66,6 @@ export async function GET(request: Request) {
     }
 
     const html = await res.text();
-
-    // Split messages from HTML and take the latest 3 posts
     const messageBlocks = html.split('class="tgme_widget_message_wrap');
     if (messageBlocks.length <= 1) {
       return NextResponse.json(
@@ -79,7 +75,6 @@ export async function GET(request: Request) {
     }
 
     const latest3Blocks = messageBlocks.slice(-3);
-
     const combinedText = latest3Blocks
       .map((block) =>
         block
@@ -91,7 +86,7 @@ export async function GET(request: Request) {
 
     const parsedKeys = extractAllKeysFromText(combinedText);
 
-    // 1. Delete previous bot-imported servers first
+    // 1. Delete previous bot-imported servers
     const existingServersSnap = await adminDb.collection("servers").get();
     const deletePromises: Promise<any>[] = [];
     const manualKeyBases = new Set<string>();
@@ -107,7 +102,8 @@ export async function GET(request: Request) {
 
     await Promise.all(deletePromises);
 
-    // 2. Add new unique keys from latest 3 posts as Premium (VIP) servers
+    // 2. GeoIP cache so same host doesn't query twice
+    const geoCache = new Map<string, { flag: string; country: string } | null>();
     let addedCount = 0;
     const countryCounters: Record<string, number> = {};
 
@@ -115,16 +111,40 @@ export async function GET(request: Request) {
       if (manualKeyBases.has(item.canonicalBase)) continue;
       manualKeyBases.add(item.canonicalBase);
 
-      countryCounters[item.country] = (countryCounters[item.country] || 0) + 1;
-      const serverName = `${item.country} VIP #${countryCounters[item.country]}`;
+      let finalFlag = item.flag;
+      let finalCountry = item.country;
+      let finalKey = item.formattedKey;
+
+      // If flag/country wasn't found in link text/base64, lookup IP/Domain location
+      if (finalCountry === "Global Server" || finalFlag === "🌐") {
+        const hp = extractHostPortFromKey(item.canonicalBase);
+        if (hp?.host) {
+          if (!geoCache.has(hp.host)) {
+            geoCache.set(hp.host, await lookupGeoByHost(hp.host));
+          }
+          const geo = geoCache.get(hp.host);
+          if (geo) {
+            finalFlag = geo.flag;
+            finalCountry = geo.country;
+            const hashIdx = finalKey.indexOf("#");
+            const baseOnly = hashIdx !== -1 ? finalKey.slice(0, hashIdx) : finalKey;
+            finalKey = `${baseOnly}#${encodeURIComponent(
+              `${finalFlag} Join Telegram @kmmrvpn ${finalFlag}`
+            )}`;
+          }
+        }
+      }
+
+      countryCounters[finalCountry] = (countryCounters[finalCountry] || 0) + 1;
+      const serverName = `${finalCountry} VIP #${countryCounters[finalCountry]}`;
 
       await adminDb.collection("servers").add({
         name: serverName,
-        country: item.country,
-        flag: item.flag,
+        country: finalCountry,
+        flag: finalFlag,
         category: item.category,
         tier: "premium",
-        key: item.formattedKey,
+        key: finalKey,
         ping: 75,
         addedBy: "bot",
         createdAt: Date.now(),
@@ -132,9 +152,7 @@ export async function GET(request: Request) {
       addedCount++;
     }
 
-    await settingsRef.update({
-      lastScrapeAt: Date.now(),
-    });
+    await settingsRef.update({ lastScrapeAt: Date.now() });
 
     return NextResponse.json({
       success: true,
