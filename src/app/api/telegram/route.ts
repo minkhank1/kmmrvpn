@@ -2,83 +2,92 @@ import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN!;
-const CHANNEL_ID = "-1005731669949";
+const CHANNEL_ID = process.env.TELEGRAM_CHANNEL_ID!;
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
+    const { action } = body;
 
-    // 1. Handle Telegram Bot Webhook (/start command)
-    if (body.message) {
-      const chatId = body.message.chat.id;
-      const text = body.message.text || "";
-      const host = request.headers.get("host");
-      const webAppUrl = `https://${host}`;
-
-      if (text.startsWith("/start")) {
-        await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text: "🛡️ *K-MMR VPN မှ ကြိုဆိုပါတယ်!*\n\nမြန်နှုန်းမြင့် လုံခြုံစိတ်ချရသော VPN ဝန်ဆောင်မှုကို အောက်ပါ ခလုတ်မှတစ်ဆင့် အသုံးပြုနိုင်ပါပြီ။",
-            parse_mode: "Markdown",
-            reply_markup: {
-              inline_keyboard: [
-                [{ text: "🚀 Open K-MMR VPN", web_app: { url: webAppUrl } }],
-              ],
-            },
-          }),
-        });
-      }
-      return NextResponse.json({ ok: true });
-    }
-
-    // 2. Check Channel Subscription
-    if (body.action === "check_sub") {
+    // 1. Check Channel Membership
+    if (action === "check_sub") {
       const { tgId } = body;
-      const res = await fetch(
-        `https://api.telegram.org/bot${BOT_TOKEN}/getChatMember?chat_id=${CHANNEL_ID}&user_id=${tgId}`
-      );
+      if (!tgId) {
+        return NextResponse.json({ isSubscribed: false }, { status: 400 });
+      }
+
+      const url = `https://api.telegram.org/bot${BOT_TOKEN}/getChatMember?chat_id=${encodeURIComponent(
+        CHANNEL_ID
+      )}&user_id=${encodeURIComponent(tgId)}`;
+
+      const res = await fetch(url);
       const data = await res.json();
-      const status = data?.result?.status;
-      const isSubscribed = ["member", "administrator", "creator"].includes(status);
-      return NextResponse.json({ isSubscribed });
+
+      if (data.ok && data.result) {
+        const status = data.result.status;
+        const isMember = ["creator", "administrator", "member"].includes(status);
+        return NextResponse.json({ isSubscribed: isMember, status });
+      }
+
+      return NextResponse.json({ isSubscribed: false, error: data.description });
     }
 
-    // 3. Admin Broadcast / Direct Message with Button
-    if (body.action === "send_message") {
+    // 2. Send Message (Broadcast or Single User) with Mini App WebApp Button Support
+    if (action === "send_message") {
       const { targetTgId, messageText, buttonText, buttonUrl } = body;
-      let targets: string[] = [];
+
+      if (!messageText) {
+        return NextResponse.json({ error: "Message text required" }, { status: 400 });
+      }
+
+      let targetIds: string[] = [];
 
       if (targetTgId === "ALL") {
-        const snap = await adminDb.collection("users").get();
-        targets = snap.docs.map((d) => d.id);
+        const usersSnap = await adminDb.collection("users").get();
+        usersSnap.forEach((doc) => {
+          targetIds.push(doc.id);
+        });
       } else {
-        targets = [targetTgId];
+        targetIds = [String(targetTgId).trim()];
       }
 
-      const replyMarkup =
-        buttonText && buttonUrl
-          ? {
-              inline_keyboard: [[{ text: buttonText, url: buttonUrl }]],
-            }
-          : undefined;
+      // If buttonUrl is a web app domain (not t.me), use web_app button so it opens as Telegram Mini App!
+      let replyMarkup: any = undefined;
+      if (buttonText && buttonUrl) {
+        const cleanUrl = buttonUrl.trim();
+        const isTelegramLink =
+          cleanUrl.startsWith("https://t.me/") || cleanUrl.startsWith("tg://");
+
+        const inlineButton = isTelegramLink
+          ? { text: buttonText, url: cleanUrl }
+          : { text: buttonText, web_app: { url: cleanUrl } };
+
+        replyMarkup = {
+          inline_keyboard: [[inlineButton]],
+        };
+      }
 
       let sentCount = 0;
-      for (const uid of targets) {
-        const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: uid,
-            text: messageText,
-            parse_mode: "HTML",
-            reply_markup: replyMarkup,
-          }),
-        });
-        const jr = await r.json();
-        if (jr.ok) sentCount++;
+      for (const chatId of targetIds) {
+        const payload: any = {
+          chat_id: chatId,
+          text: messageText,
+          parse_mode: "HTML",
+        };
+        if (replyMarkup) {
+          payload.reply_markup = replyMarkup;
+        }
+
+        const sendRes = await fetch(
+          `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          }
+        );
+        const sendData = await sendRes.json();
+        if (sendData.ok) sentCount++;
       }
 
       return NextResponse.json({ success: true, sentCount });
@@ -87,6 +96,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });
   } catch (error) {
     console.error("Telegram API Error:", error);
-    return NextResponse.json({ error: "Server error" }, { status: 500 });
+    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
   }
 }
