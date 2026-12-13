@@ -44,6 +44,7 @@ import {
   Bot,
   Layers,
   Clock,
+  Activity,
 } from "lucide-react";
 import {
   parseSingleServerKey,
@@ -126,8 +127,8 @@ export default function KMMRVPNApp() {
   const [packages, setPackages] = useState<PackageItem[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [adminIds, setAdminIds] = useState<string[]>([SUPER_ADMIN_ID]);
-  const [adminUsername, setAdminUsername] = useState("@l0l_ll0ll");
-  const [channelLink, setChannelLink] = useState("https://t.me/kmmrvpn");
+  const [adminUsername, setAdminUsername] = useState("Farah_VPN");
+  const [channelLink, setChannelLink] = useState("https://t.me/Farah_VPN");
 
   const [copied, setCopied] = useState(false);
   const [expandedCountry, setExpandedCountry] = useState<string | null>(null);
@@ -138,6 +139,7 @@ export default function KMMRVPNApp() {
   const [adminServerFilter, setAdminServerFilter] = useState<string>("all");
   const [adminUserCategory, setAdminUserCategory] = useState<"all" | "vip" | "trial" | "online">("all");
   const [cleaningUsers, setCleaningUsers] = useState(false);
+  const [cleaningDeadServers, setCleaningDeadServers] = useState(false);
 
   const [serverAddMode, setServerAddMode] = useState<"single" | "bulk">("single");
   const [editingServer, setEditingServer] = useState<ServerItem | null>(null);
@@ -224,8 +226,8 @@ export default function KMMRVPNApp() {
       } else {
         await setDoc(sysRef, {
           adminIds: [SUPER_ADMIN_ID],
-          adminUsername: "l0l_ll0ll",
-          channelLink: "https://t.me/kmmrvpn",
+          adminUsername: "Farah_VPN",
+          channelLink: "https://t.me/Farah_VPN",
           sourceChannelUsername: "",
           scrapeIntervalHours: 6,
           lastScrapeAt: 0,
@@ -571,6 +573,35 @@ export default function KMMRVPNApp() {
       alert(`✅ Bulk Add ပြီးပါပြီ!\n• အသစ်ထည့်ပြီး: ${added} ခု\n• ထပ်နေ၍ ကျော်လိုက်သည်: ${skipped} ခု`);
     } finally {
       setBulkAdding(false);
+    }
+  };
+
+  // Auto Dead-Server Remover Button Handler
+  const handleCleanupDeadServers = async () => {
+    if (servers.length === 0) return alert("စစ်ဆေးရန် Server မရှိသေးပါ။");
+    if (!confirm(`လက်ရှိ Server (${servers.length}) ခုလုံးကို ချိတ်ဆက်စစ်ဆေးပြီး Dead Server များကို ဖျက်ပစ်မည်လား?`)) return;
+    setCleaningDeadServers(true);
+    try {
+      const res = await fetch("/api/health", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "cleanup_dead" }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        alert(
+          `🧹 Dead Server စစ်ဆေးမှု ပြီးဆုံးပါပြီ!\n\n` +
+            `• စုစုပေါင်းစစ်ဆေးပြီး: ${data.total} ခု\n` +
+            `• အသုံးပြု၍ရဆဲ (Alive): ${data.aliveCount} ခု\n` +
+            `• Dead ဖြစ်၍ ဖျက်လိုက်သည်: ${data.removedCount} ခု`
+        );
+      } else {
+        alert(data.error || "စစ်ဆေးမှု မအောင်မြင်ပါ။");
+      }
+    } catch {
+      alert("Server များ စစ်ဆေးရာတွင် အမှားအယွင်းရှိနေပါသည်။");
+    } finally {
+      setCleaningDeadServers(false);
     }
   };
 
@@ -1134,9 +1165,31 @@ export default function KMMRVPNApp() {
             ))}
           </div>
 
-          {/* 1. SERVERS */}
+          {/* 1. SERVERS + AUTO DEAD-SERVER REMOVER BUTTON */}
           {adminSection === "servers" && (
             <div className="space-y-4">
+              {/* Auto Dead-Server Remover Card */}
+              <div className="bg-[#151e32] p-3.5 rounded-2xl border border-rose-500/30 flex items-center justify-between gap-2">
+                <div className="text-xs">
+                  <p className="font-bold text-rose-300 flex items-center gap-1.5">
+                    <Activity className="w-4 h-4 text-rose-400" />
+                    <span>Auto Dead-Server Remover</span>
+                  </p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">
+                    ချိတ်မရသော Dead Server များကို စစ်ပြီး Auto ဖျက်မည်
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={cleaningDeadServers}
+                  onClick={handleCleanupDeadServers}
+                  className="px-3 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-60 text-white font-bold text-xs shrink-0 flex items-center gap-1.5"
+                >
+                  {cleaningDeadServers && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{cleaningDeadServers ? "စစ်နေသည်..." : "🧹 Dead Server ဖျက်မည်"}</span>
+                </button>
+              </div>
+
               <div className="grid grid-cols-2 gap-1.5 bg-[#151e32] p-1 rounded-xl border border-slate-800">
                 <button
                   type="button"
@@ -1307,6 +1360,7 @@ export default function KMMRVPNApp() {
                         </span>
                         <span className="text-[10px] text-amber-400 uppercase">[{srv.tier}]</span>
                         <span className="text-[10px] text-cyan-400 uppercase">[{srv.category}]</span>
+                        <span className="text-[10px] text-emerald-400">{srv.ping}ms</span>
                         {srv.addedBy === "bot" && (
                           <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40 font-bold">
                             <Bot className="w-2.5 h-2.5" />
@@ -1545,7 +1599,7 @@ export default function KMMRVPNApp() {
             </form>
           )}
 
-          {/* 5. SETTINGS: EDITABLE CHANNEL LINK, SCRAPE INTERVAL HOURS & ADMINS */}
+          {/* 5. SETTINGS */}
           {adminSection === "settings" && (
             <div className="space-y-4">
               <form onSubmit={handleSaveScraperSettings} className="bg-[#151e32] p-4 rounded-2xl border border-purple-500/30 space-y-3">
@@ -1559,14 +1613,14 @@ export default function KMMRVPNApp() {
                     type="text"
                     value={sourceChannelInput}
                     onChange={(e) => setSourceChannelInput(e.target.value)}
-                    placeholder="https://t.me/channelname (သို့) @channelname"
+                    placeholder="https://t.me/s/Farah_VPN (သို့) @Farah_VPN"
                     className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
                   />
                 </div>
                 <div>
                   <label className="text-xs text-slate-400 flex items-center gap-1 mb-1">
                     <Clock className="w-3.5 h-3.5 text-purple-400" />
-                    <span>ဘယ်နှစ်နာရီခြား တစ်ခါ Post ယူမလဲ? (နာရီသတ်မှတ်ရန်)</span>
+                    <span>ဘယ်နှစ်နာရီခြား တစ်ခါ Post ယူမလဲ?</span>
                   </label>
                   <select
                     value={scrapeIntervalHours}
@@ -1623,7 +1677,7 @@ export default function KMMRVPNApp() {
                   type="text"
                   value={editAdminUserInput}
                   onChange={(e) => setEditAdminUserInput(e.target.value)}
-                  placeholder="kmmrvpn"
+                  placeholder="Farah_VPN"
                   className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
                   required
                 />
