@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
+import { isServerKeyAlive } from "@/lib/serverHealth";
 
-// Expired သို့မဟုတ် Revoked ဖြစ်သွားပါက V2Ray App ထဲတွင် အစားထိုးဝင်သွားမည့် အလုပ်မလုပ်သော Fake Key
 function getExpiredDummyResponse() {
   const dummyLabel = encodeURIComponent("⛔ သက်တမ်းကုန်ဆုံးပါပြီ - Join @kmmrvpn");
   const deadVlessKey = `vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443?encryption=none&security=none&type=tcp#${dummyLabel}`;
@@ -23,7 +23,6 @@ export async function GET(
   try {
     const { token } = await params;
 
-    // 1. Token ဖြင့် User ရှာဖွေခြင်း
     const usersSnap = await adminDb
       .collection("users")
       .where("accessKeyToken", "==", token)
@@ -34,25 +33,21 @@ export async function GET(
       return getExpiredDummyResponse();
     }
 
-    const userData = usersSnap.docs[0].data();
+    const userDoc = usersSnap.docs[0];
+    const userData = userDoc.data();
     const isExpired =
       !userData.isActive || Number(userData.expireAt || 0) < Date.now();
 
-    // 2. သက်တမ်းကုန်နေပါက Fake Key ပြန်ပေး၍ App ထဲမှ Key အဟောင်းကို ဖျက်ပစ်စေခြင်း
     if (isExpired) {
       return getExpiredDummyResponse();
     }
 
-    // 3. User ရွေးချယ်ထားသော V2Ray Server ကို စစ်ဆေးခြင်း
     const selectedServerId = userData.selectedV2rayServerId;
     let targetKey = "";
 
+    // 1. Check user's selected server
     if (selectedServerId) {
-      const serverDoc = await adminDb
-        .collection("servers")
-        .doc(selectedServerId)
-        .get();
-
+      const serverDoc = await adminDb.collection("servers").doc(selectedServerId).get();
       if (serverDoc.exists) {
         const sData = serverDoc.data();
         if (
@@ -60,12 +55,39 @@ export async function GET(
           sData?.key &&
           (userData.isPremium || sData?.tier === "trial")
         ) {
-          targetKey = sData.key.trim();
+          if (userData.isPremium) {
+            const health = await isServerKeyAlive(sData.key);
+            if (health.alive) {
+              targetKey = sData.key.trim();
+            }
+          } else {
+            targetKey = sData.key.trim();
+          }
         }
       }
     }
 
-    // 4. Server မရွေးရသေးပါက Default Free Trial Server (၁) ခုကိုသာ ယူခြင်း
+    // 2. VIP Auto-Failover: If selected server is down, automatically switch to an alive VIP server
+    if (!targetKey && userData.isPremium) {
+      const vipSnap = await adminDb
+        .collection("servers")
+        .where("category", "==", "v2ray")
+        .where("tier", "==", "premium")
+        .get();
+
+      for (const doc of vipSnap.docs) {
+        const s = doc.data();
+        if (!s.key) continue;
+        const health = await isServerKeyAlive(s.key);
+        if (health.alive) {
+          targetKey = s.key.trim();
+          await userDoc.ref.update({ selectedV2rayServerId: doc.id });
+          break;
+        }
+      }
+    }
+
+    // 3. Default fallback to Free Trial Server
     if (!targetKey) {
       const trialSnap = await adminDb
         .collection("servers")
