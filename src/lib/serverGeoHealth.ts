@@ -39,7 +39,7 @@ function codeToFlagEmoji(countryCode: string): string {
   if (COUNTRY_CODE_TO_FLAG[code]) return COUNTRY_CODE_TO_FLAG[code];
   if (code.length === 2 && /^[A-Z]{2}$/.test(code)) {
     return String.fromCodePoint(
-      ...[...code].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65)
+      ...code.split("").map((c) => 0x1f1e6 + c.charCodeAt(0) - 65)
     );
   }
   return "🌐";
