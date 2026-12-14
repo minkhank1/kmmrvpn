@@ -605,6 +605,46 @@ export default function KMMRVPNApp() {
     }
   };
 
+{/* Admin Raw / JSON Export Buttons */}
+<div className="grid grid-cols-2 gap-2 mb-3">
+  <button
+    onClick={() => {
+      const rawAll = servers
+        .map((s: any) => (s.key || "").trim())
+        .filter(Boolean)
+        .join("\n");
+      if (!rawAll) return alert("Server မရှိသေးပါ။");
+      navigator.clipboard.writeText(rawAll);
+      alert(`✅ Server (${servers.length}) ခုလုံး၏ Raw Keys များကို Copy ကူးပြီးပါပြီ!`);
+    }}
+    className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/50 text-xs font-medium text-cyan-300 flex items-center justify-center gap-1.5"
+  >
+    <span>📋</span>
+    <span>Copy Raw Keys</span>
+  </button>
+
+  <button
+    onClick={() => {
+      const jsonAll = JSON.stringify(
+        servers.map((s: any) => ({
+          name: s.name,
+          category: s.category,
+          tier: s.tier,
+          key: s.key,
+        })),
+        null,
+        2
+      );
+      navigator.clipboard.writeText(jsonAll);
+      alert(`✅ Server (${servers.length}) ခုလုံးကို JSON Format ဖြင့် Copy ကူးပြီးပါပြီ!`);
+    }}
+    className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/50 text-xs font-medium text-amber-300 flex items-center justify-center gap-1.5"
+  >
+    <span>📦</span>
+    <span>Copy JSON</span>
+  </button>
+</div>
+
   const startEditServer = (srv: ServerItem) => {
     setServerAddMode("single");
     setEditingServer(srv);
