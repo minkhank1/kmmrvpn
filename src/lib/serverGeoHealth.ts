@@ -44,10 +44,54 @@ function codeToFlagEmoji(countryCode: string): string {
 function safeDecodeBase64(b64: string): string {
   try {
     const normalized = b64.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
-    return Buffer.from(normalized, "base64").toString("utf-8");
+    const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+    return Buffer.from(padded, "base64").toString("utf-8");
   } catch {
     return "";
   }
+}
+
+export function applyCustomRemarkSafe(rawKey: string, remarkText: string): string {
+  const trimmed = rawKey.trim();
+  const hashIdx = trimmed.indexOf("#");
+  const baseUri = hashIdx !== -1 ? trimmed.slice(0, hashIdx) : trimmed;
+  const lower = baseUri.toLowerCase();
+  const encodedRemark = encodeURIComponent(remarkText);
+
+  if (lower.startsWith("vmess://")) {
+    try {
+      const obj = JSON.parse(safeDecodeBase64(baseUri.slice(8)));
+      obj.ps = remarkText;
+      return `vmess://${Buffer.from(JSON.stringify(obj), "utf-8").toString("base64")}`;
+    } catch {
+      return baseUri;
+    }
+  }
+
+  if (lower.startsWith("ss://")) {
+    try {
+      const withoutScheme = baseUri.slice(5);
+      const qIdx = withoutScheme.indexOf("?");
+      const queryPart = qIdx !== -1 ? withoutScheme.slice(qIdx) : "";
+      const mainPart = qIdx !== -1 ? withoutScheme.slice(0, qIdx) : withoutScheme;
+
+      if (!mainPart.includes("@")) {
+        const decoded = safeDecodeBase64(mainPart);
+        const atIdx = decoded.lastIndexOf("@");
+        if (atIdx !== -1) {
+          const userInfo = decoded.slice(0, atIdx);
+          const hostPort = decoded.slice(atIdx + 1);
+          const sip002User = Buffer.from(userInfo, "utf-8").toString("base64");
+          return `ss://${sip002User}@${hostPort}${queryPart}#${encodedRemark}`;
+        }
+      }
+      return `${baseUri}#${encodedRemark}`;
+    } catch {
+      return `${baseUri}#${encodedRemark}`;
+    }
+  }
+
+  return `${baseUri}#${encodedRemark}`;
 }
 
 function isIPv4(h: string): boolean {
@@ -63,42 +107,15 @@ function isIP(h: string): boolean {
   return isIPv4(h) || isIPv6(h);
 }
 
-function isPrivateOrLocalHost(h: string): boolean {
-  if (!h) return true;
-  if (/^(localhost|0\.0\.0\.0|127\.|::1$)/i.test(h)) return true;
-  if (isIPv4(h)) {
-    const parts = h.split(".").map(Number);
-    const [a, b] = parts;
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 169 && b === 254) ||
-      (a === 100 && b >= 64 && b <= 127)
-    ) {
-      return true;
-    }
-  }
-  if (isIPv6(h)) {
-    const low = h.toLowerCase();
-    if (
-      low.startsWith("fc") ||
-      low.startsWith("fd") ||
-      low.startsWith("fe8") ||
-      low.startsWith("fe9") ||
-      low.startsWith("fea") ||
-      low.startsWith("feb")
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function isValidHostAndPort(host: string, port: number): boolean {
-  if (!host || isPrivateOrLocalHost(host)) return false;
+  if (!host) return false;
+  if (/^(localhost|0\.0\.0\.0|127\.|::1$)/i.test(host)) return false;
+  if (isIPv4(host)) {
+    const [a, b] = host.split(".").map(Number);
+    if (a === 0 || a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+      return false;
+    }
+  }
   if (!isIP(host) && !DOMAIN_RE.test(host)) return false;
   if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
   return true;
@@ -111,21 +128,15 @@ export function extractHostPortFromKey(rawKey: string): ServerHostPort | null {
     const baseUri = hashIdx !== -1 ? trimmed.slice(0, hashIdx) : trimmed;
     const lower = baseUri.toLowerCase();
 
-    // 1. VMess
     if (lower.startsWith("vmess://")) {
-      const decoded = safeDecodeBase64(baseUri.slice(8));
-      const obj = JSON.parse(decoded);
+      const obj = JSON.parse(safeDecodeBase64(baseUri.slice(8)));
       const host = String(obj.add || "").trim().replace(/^\[|\]$/g, "");
       const port = Number(obj.port);
       const id = String(obj.id || "").trim();
-      if (!isValidHostAndPort(host, port)) return null;
-      if (!UUID_RE.test(id)) return null;
-      const isTls = String(obj.tls || "").toLowerCase() === "tls";
-      const sni = String(obj.sni || obj.host || host).trim();
-      return { host, port, isTls, sni };
+      if (!isValidHostAndPort(host, port) || !UUID_RE.test(id)) return null;
+      return { host, port, isTls: String(obj.tls || "").toLowerCase() === "tls", sni: obj.sni || obj.host || host };
     }
 
-    // 2. Shadowsocks (ss://)
     if (lower.startsWith("ss://")) {
       const withoutScheme = baseUri.slice(5);
       const qIdx = withoutScheme.indexOf("?");
@@ -157,75 +168,32 @@ export function extractHostPortFromKey(rawKey: string): ServerHostPort | null {
       const host = hostPortPart.slice(0, hpColon).trim().replace(/^\[|\]$/g, "");
       const port = Number(hostPortPart.slice(hpColon + 1));
       if (!isValidHostAndPort(host, port)) return null;
-
       return { host, port, isTls: false };
     }
 
-    // 3. VLESS / Trojan
     if (lower.startsWith("vless://") || lower.startsWith("trojan://")) {
       const url = new URL(baseUri);
       const host = url.hostname.replace(/^\[|\]$/g, "");
       const port = Number(url.port) || 443;
       const id = decodeURIComponent(url.username || "").trim();
-
       if (!isValidHostAndPort(host, port)) return null;
       if (lower.startsWith("vless://") && !UUID_RE.test(id)) return null;
       if (lower.startsWith("trojan://") && !id) return null;
-
       const sec = (url.searchParams.get("security") || "").toLowerCase();
-      const isTls =
-        lower.startsWith("trojan://") || sec === "tls" || sec === "reality" || port === 443;
-      const sni =
-        url.searchParams.get("sni") ||
-        url.searchParams.get("peer") ||
-        url.searchParams.get("host") ||
-        host;
-
-      return { host, port, isTls, sni };
+      return {
+        host,
+        port,
+        isTls: lower.startsWith("trojan://") || sec === "tls" || sec === "reality" || port === 443,
+        sni: url.searchParams.get("sni") || url.searchParams.get("host") || host,
+      };
     }
-
     return null;
   } catch {
     return null;
   }
 }
 
-/**
- * Cloudflare DNS-over-HTTPS (DoH) ဖြင့် Domain ရှိ/မရှိ စစ်ဆေးခြင်း
- */
-async function checkDomainDns(host: string): Promise<"ok" | "dead" | "unknown"> {
-  if (isIP(host)) return "ok";
-  try {
-    for (const type of ["A", "AAAA"]) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const res = await fetch(
-        `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=${type}`,
-        {
-          headers: { accept: "application/dns-json" },
-          signal: controller.signal,
-          cache: "no-store",
-        }
-      );
-      clearTimeout(timer);
-      if (!res.ok) continue;
-      const data = await res.json();
-      // Status 3 = NXDOMAIN (Domain လုံးဝမရှိတော့ပါ)
-      if (data.Status === 3) return "dead";
-      if (data.Status === 0 && Array.isArray(data.Answer)) {
-        const hasRecord = data.Answer.some((a: any) => a.type === 1 || a.type === 28);
-        if (hasRecord) return "ok";
-      }
-    }
-    return "dead";
-  } catch {
-    return "unknown";
-  }
-}
-
-export async function lookupGeoByHost(
-  host: string
-): Promise<{ flag: string; country: string } | null> {
+export async function lookupGeoByHost(host: string): Promise<{ flag: string; country: string } | null> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
@@ -237,10 +205,7 @@ export async function lookupGeoByHost(
     if (!res.ok) return null;
     const data = await res.json();
     if (data.status === "success" && data.country && data.countryCode) {
-      return {
-        flag: codeToFlagEmoji(data.countryCode),
-        country: data.country,
-      };
+      return { flag: codeToFlagEmoji(data.countryCode), country: data.country };
     }
     return null;
   } catch {
@@ -248,65 +213,61 @@ export async function lookupGeoByHost(
   }
 }
 
-function singleTcpConnect(
-  host: string,
-  port: number,
-  timeoutMs: number
-): Promise<{ alive: boolean; ping: number }> {
+async function checkDomainDns(host: string): Promise<"ok" | "dead" | "unknown"> {
+  if (isIP(host)) return "ok";
+  try {
+    for (const type of ["A", "AAAA"]) {
+      const res = await fetch(
+        `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=${type}`,
+        { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(3000), cache: "no-store" }
+      );
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data.Status === 3) return "dead";
+      if (data.Status === 0 && Array.isArray(data.Answer) && data.Answer.some((a: any) => a.type === 1 || a.type === 28)) {
+        return "ok";
+      }
+    }
+    return "dead";
+  } catch {
+    return "unknown";
+  }
+}
+
+function singleTcpConnect(host: string, port: number, timeoutMs: number): Promise<{ alive: boolean; ping: number }> {
   return new Promise((resolve) => {
     const start = Date.now();
     const socket = new net.Socket();
     let settled = false;
-
     const finish = (alive: boolean) => {
       if (settled) return;
       settled = true;
       socket.destroy();
       resolve({ alive, ping: alive ? Math.max(15, Date.now() - start) : 9999 });
     };
-
     socket.setTimeout(timeoutMs);
     socket.once("connect", () => finish(true));
     socket.once("timeout", () => finish(false));
     socket.once("error", () => finish(false));
-
-    try {
-      socket.connect(port, host);
-    } catch {
-      finish(false);
-    }
+    try { socket.connect(port, host); } catch { finish(false); }
   });
 }
 
-function singleTlsProbe(
-  host: string,
-  port: number,
-  sni: string,
-  timeoutMs: number
-): Promise<{ alive: boolean; ping: number }> {
+function singleTlsProbe(host: string, port: number, timeoutMs: number): Promise<{ alive: boolean; ping: number }> {
   return new Promise((resolve) => {
     const start = Date.now();
     let settled = false;
-
     const finish = (alive: boolean, sock?: tls.TLSSocket) => {
       if (settled) return;
       settled = true;
       if (sock) sock.destroy();
       resolve({ alive, ping: alive ? Math.max(15, Date.now() - start) : 9999 });
     };
-
     try {
       const socket = tls.connect(
-        {
-          host,
-          port,
-          servername: isIP(sni) ? undefined : sni,
-          rejectUnauthorized: false,
-          timeout: timeoutMs,
-        },
+        { host, port, servername: isIP(host) ? undefined : host, rejectUnauthorized: false, timeout: timeoutMs },
         () => finish(true, socket)
       );
-
       socket.setTimeout(timeoutMs);
       socket.once("timeout", () => finish(false, socket));
       socket.once("error", () => finish(false, socket));
@@ -316,44 +277,63 @@ function singleTlsProbe(
   });
 }
 
-/**
- * Dual-Probe Health Check:
- * 1. Domain ဖြစ်ပါက Cloudflare DoH DNS ဖြင့် အရင်စစ်မည်
- * 2. Port 443/TLS ဖြစ်ပါက TLS Handshake ဖြင့် စစ်ပြီး မရပါက TCP Fallback စစ်မည်
- * 3. အောင်မြင်ပါက 2 ကြိမ်တိုင်းပြီး အကောင်းဆုံး Ping (ms) ကို ပြန်ပေးမည်
- */
-export async function checkTcpPing(
-  host: string,
-  port: number,
-  timeoutMs = 3500
-): Promise<{ alive: boolean; ping: number }> {
-  // 1. DNS Check for domain hosts
+export async function checkTcpPing(host: string, port: number, timeoutMs = 3500): Promise<{ alive: boolean; ping: number }> {
   if (!isIP(host)) {
     const dnsState = await checkDomainDns(host);
-    if (dnsState === "dead") {
-      return { alive: false, ping: 9999 };
-    }
+    if (dnsState === "dead") return { alive: false, ping: 9999 };
   }
-
-  const useTlsFirst = port === 443 || port === 8443 || port === 2053 || port === 2083 || port === 2087 || port === 2096;
-
+  const useTls = [443, 8443, 2053, 2083, 2087, 2096].includes(port);
   const probeOnce = async () => {
-    if (useTlsFirst) {
-      const tlsRes = await singleTlsProbe(host, port, host, timeoutMs);
+    if (useTls) {
+      const tlsRes = await singleTlsProbe(host, port, timeoutMs);
       if (tlsRes.alive) return tlsRes;
     }
     return singleTcpConnect(host, port, timeoutMs);
   };
-
-  // First probe
   const first = await probeOnce();
-  if (!first.alive) {
-    return { alive: false, ping: 9999 };
+  if (!first.alive) return { alive: false, ping: 9999 };
+  const second = await probeOnce();
+  return { alive: true, ping: second.alive ? Math.min(first.ping, second.ping) : first.ping };
+}
+
+/**
+ * Real Delay Batch Tester:
+ * Uses Hugging Face Space (HF_CHECKER_URL) for real Sing-box/Xray tunnel check.
+ * Falls back automatically to Dual-Probe TCP/TLS check if HF_CHECKER_URL is offline/asleep.
+ */
+export async function checkKeysBatchRealDelay(keys: string[]): Promise<{ alive: boolean; ping: number }[]> {
+  if (!keys.length) return [];
+  const hfUrl = (process.env.HF_CHECKER_URL || "").trim().replace(/\/$/, "");
+  const hfSecret = (process.env.HF_CHECKER_SECRET || "kmmr-check-2026").trim();
+
+  if (hfUrl) {
+    try {
+      const res = await fetch(`${hfUrl}/check-batch`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-checker-secret": hfSecret,
+        },
+        body: JSON.stringify({ keys }),
+        signal: AbortSignal.timeout(18000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.results) && data.results.length === keys.length) {
+          return data.results;
+        }
+      }
+    } catch (e) {
+      console.warn("HF Real Delay Checker unavailable, using Dual-Probe fallback:", e);
+    }
   }
 
-  // Second probe to get accurate minimum latency (just like mehdirzfx sub-checker)
-  const second = await probeOnce();
-  const bestPing = second.alive ? Math.min(first.ping, second.ping) : first.ping;
-
-  return { alive: true, ping: bestPing };
-}
+  // Fallback to Dual-Probe
+  return Promise.all(
+    keys.map(async (k) => {
+      const parsed = extractHostPortFromKey(k);
+      if (!parsed) return { alive: false, ping: 9999 };
+      return checkTcpPing(parsed.host, parsed.port);
+    })
+  );
+}မ
