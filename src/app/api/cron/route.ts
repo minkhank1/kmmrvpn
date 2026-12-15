@@ -12,7 +12,7 @@ function extractRawKeysFromText(text: string): string[] {
     /(?:vless|vmess|trojan|ss):\/\/[^\s"'<>]+/gi
   );
   if (!matches) return [];
-  return [...new Set(matches.map((m) => m.trim()))];
+  return Array.from(new Set(matches.map((m) => m.trim())));
 }
 
 export async function GET(request: Request) {
@@ -66,7 +66,6 @@ export async function GET(request: Request) {
         });
         if (!res.ok) continue;
         let bodyText = await res.text();
-        // Decode if base64 subscription
         if (!/(?:vless|vmess|trojan|ss):\/\//i.test(bodyText)) {
           try {
             bodyText = Buffer.from(bodyText.trim(), "base64").toString("utf-8");
@@ -76,8 +75,7 @@ export async function GET(request: Request) {
       } catch {}
     }
 
-    // Deduplicate and limit batch size (max 25 per run to stay well within Vercel timeout)
-    const uniqueCandidates = [...new Set(candidateKeys)]
+    const uniqueCandidates = Array.from(new Set(candidateKeys))
       .filter((k) => {
         const p = extractHostPortFromKey(k);
         return p && !existingHostPorts.has(`${p.host}:${p.port}`);
@@ -89,7 +87,7 @@ export async function GET(request: Request) {
       const probeResults = await checkKeysBatchRealDelay(uniqueCandidates);
 
       for (let i = 0; i < uniqueCandidates.length; i++) {
-        if (!probeResults[i]?.alive) continue; // Only add REAL WORKING servers
+        if (!probeResults[i]?.alive) continue;
 
         const rawKey = uniqueCandidates[i];
         const parsed = extractHostPortFromKey(rawKey);
