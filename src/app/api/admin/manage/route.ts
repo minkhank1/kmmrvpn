@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
+import { FieldValue } from "firebase-admin/firestore";
 import {
   extractHostPortFromKey,
   lookupGeoByHost,
@@ -23,20 +24,31 @@ export async function GET(request: Request) {
   }
 
   try {
-    const [serversSnap, usersSnap] = await Promise.all([
+    const [serversSnap, usersSnap, pkgsSnap, sysSnap] = await Promise.all([
       adminDb.collection("servers").get(),
       adminDb.collection("users").get(),
+      adminDb.collection("packages").get(),
+      adminDb.collection("settings").doc("global").get(),
     ]);
 
     const servers = serversSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     const users = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const packages = pkgsSnap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as any) }))
+      .sort((a, b) => (a.days || 0) - (b.days || 0));
 
     const origin = new URL(request.url).origin;
     const exportKey =
       process.env.ADMIN_SECRET || (process.env.TELEGRAM_BOT_TOKEN || "").slice(0, 16);
     const liveSubUrl = `${origin}/api/admin/export?key=${encodeURIComponent(exportKey)}`;
 
-    return NextResponse.json({ servers, users, liveSubUrl });
+    return NextResponse.json({
+      servers,
+      users,
+      packages,
+      settings: sysSnap.exists ? sysSnap.data() : {},
+      liveSubUrl,
+    });
   } catch (e) {
     console.error("Admin Manage GET Error:", e);
     return NextResponse.json({ error: "Server Error" }, { status: 500 });
@@ -52,7 +64,6 @@ export async function POST(request: Request) {
     const body = await request.json();
     const { action } = body;
 
-    // 1. Add Server (Single or Bulk) with Real Delay Verification
     if (action === "add_servers") {
       const rawLines = String(body.rawKeys || "")
         .split("\n")
@@ -63,8 +74,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Valid Server Key မတွေ့ပါ။" }, { status: 400 });
       }
 
-      const category = body.category === "outline" ? "outline" : "v2ray";
-      const tier = body.tier === "vip" ? "vip" : "trial";
+      const tier = body.tier === "premium" || body.tier === "vip" ? "premium" : "trial";
       const checkResults = await checkKeysBatchRealDelay(rawLines);
 
       let added = 0;
@@ -77,18 +87,23 @@ export async function POST(request: Request) {
         }
         const parsed = extractHostPortFromKey(rawLines[i]);
         const geo = parsed ? await lookupGeoByHost(parsed.host) : null;
-        const flag = geo?.flag || "🌐";
-        const country = geo?.country || "Server";
+        const flag = String(body.flag || "").trim() || geo?.flag || "🌐";
+        const country = String(body.country || "").trim() || geo?.country || "Server";
+        const category =
+          body.category === "outline" || rawLines[i].toLowerCase().startsWith("ss://")
+            ? "outline"
+            : "v2ray";
         const cleanKey = applyCustomRemarkSafe(rawLines[i], `${flag} Join Telegram @kmmrvpn`);
 
         await adminDb.collection("servers").add({
-          name: body.customName?.trim() || `${flag} ${country}`,
+          name: String(body.name || "").trim() || `${country} #${added + 1}`,
           category,
           tier,
           key: cleanKey,
           flag,
           country,
           ping: checkResults[i].ping,
+          addedBy: "admin",
           createdAt: Date.now(),
         });
         added++;
@@ -97,34 +112,34 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, added, skipped });
     }
 
-    // 2. Edit Existing Server
     if (action === "edit_server") {
-      const { id, name, category, tier, key } = body;
+      const { id, name, category, tier, key, country, flag, ping } = body;
       if (!id || !key) return NextResponse.json({ error: "Missing fields" }, { status: 400 });
 
       const parsed = extractHostPortFromKey(key);
       const geo = parsed ? await lookupGeoByHost(parsed.host) : null;
-      const flag = geo?.flag || "🌐";
-      const cleanKey = applyCustomRemarkSafe(key, `${flag} Join Telegram @kmmrvpn`);
+      const finalFlag = String(flag || "").trim() || geo?.flag || "🌐";
+      const finalCountry = String(country || "").trim() || geo?.country || "Server";
+      const cleanKey = applyCustomRemarkSafe(key, `${finalFlag} Join Telegram @kmmrvpn`);
 
       await adminDb.collection("servers").doc(id).update({
-        name: String(name || "").trim() || `${flag} Server`,
+        name: String(name || "").trim() || `${finalCountry} Server`,
+        country: finalCountry,
+        flag: finalFlag,
         category: category === "outline" ? "outline" : "v2ray",
-        tier: tier === "vip" ? "vip" : "trial",
+        tier: tier === "premium" || tier === "vip" ? "premium" : "trial",
         key: cleanKey,
-        flag,
+        ping: Number(ping) || 80,
       });
 
       return NextResponse.json({ success: true });
     }
 
-    // 3. Delete Single Server
     if (action === "delete_server") {
       await adminDb.collection("servers").doc(body.id).delete();
       return NextResponse.json({ success: true });
     }
 
-    // 4. Delete ALL Servers
     if (action === "delete_all_servers") {
       const snap = await adminDb.collection("servers").get();
       const batch = adminDb.batch();
@@ -133,7 +148,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, deletedCount: snap.size });
     }
 
-    // 5. Real-Delay Dead Server Remover
     if (action === "cleanup_dead") {
       const snap = await adminDb.collection("servers").get();
       const docs = snap.docs;
@@ -160,6 +174,77 @@ export async function POST(request: Request) {
         removed,
         alive: docs.length - removed,
       });
+    }
+
+    if (action === "edit_user") {
+      await adminDb.collection("users").doc(String(body.tgId)).update({
+        name: String(body.name || "User"),
+        isPremium: Boolean(body.isPremium),
+        isActive: Boolean(body.isActive),
+        expireAt: Number(body.expireAt) || Date.now(),
+      });
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === "cleanup_users") {
+      const cutoff = Date.now() - (Number(body.days) || 30) * 86400000;
+      const snap = await adminDb.collection("users").get();
+      const batch = adminDb.batch();
+      let removedCount = 0;
+      snap.docs.forEach((d) => {
+        const u = d.data();
+        const last = u.lastActiveAt || u.expireAt || 0;
+        if (last < cutoff && (u.expireAt || 0) < cutoff) {
+          batch.delete(d.ref);
+          removedCount++;
+        }
+      });
+      await batch.commit();
+      return NextResponse.json({ success: true, removedCount });
+    }
+
+    if (action === "save_package") {
+      const payload = {
+        name: String(body.name || "").trim(),
+        days: Number(body.days) || 30,
+        price: Number(body.price) || 5000,
+      };
+      if (body.id) {
+        await adminDb.collection("packages").doc(body.id).update(payload);
+      } else {
+        await adminDb.collection("packages").add(payload);
+      }
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === "delete_package") {
+      await adminDb.collection("packages").doc(body.id).delete();
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === "save_settings") {
+      const updateData: Record<string, any> = {};
+      if (body.channelLink !== undefined) updateData.channelLink = body.channelLink;
+      if (body.adminUsername !== undefined) updateData.adminUsername = body.adminUsername;
+      if (body.sourceChannelUsername !== undefined) updateData.sourceChannelUsername = body.sourceChannelUsername;
+      if (body.scrapeIntervalHours !== undefined) updateData.scrapeIntervalHours = Number(body.scrapeIntervalHours);
+      await adminDb.collection("settings").doc("global").set(updateData, { merge: true });
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === "add_admin") {
+      await adminDb.collection("settings").doc("global").set(
+        { adminIds: FieldValue.arrayUnion(String(body.tgId)) },
+        { merge: true }
+      );
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === "remove_admin") {
+      await adminDb.collection("settings").doc("global").update({
+        adminIds: FieldValue.arrayRemove(String(body.tgId)),
+      });
+      return NextResponse.json({ success: true });
     }
 
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
