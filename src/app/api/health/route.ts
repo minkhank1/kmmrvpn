@@ -1,115 +1,54 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
-import { extractHostPortFromKey, checkTcpPing } from "@/lib/serverGeoHealth";
+import { checkKeysBatchRealDelay } from "@/lib/serverGeoHealth";
 
-export async function POST(request: Request) {
+export async function POST() {
   try {
-    const body = await request.json();
-    const { action } = body;
+    const snap = await adminDb.collection("servers").get();
+    const docs = snap.docs;
 
-    // 1. Admin Manual Action: Scan all servers & remove dead ones
-    if (action === "cleanup_dead") {
-      const serversSnap = await adminDb.collection("servers").get();
-      if (serversSnap.empty) {
-        return NextResponse.json({ success: true, total: 0, removedCount: 0, aliveCount: 0 });
-      }
-
-      let removedCount = 0;
-      let aliveCount = 0;
-
-      const checks = serversSnap.docs.map(async (docSnap) => {
-        const data = docSnap.data();
-        const hp = extractHostPortFromKey(data.key || "");
-
-        // If key format is invalid/unparseable, remove it
-        if (!hp) {
-          await docSnap.ref.delete();
-          removedCount++;
-          return;
-        }
-
-        const result = await checkTcpPing(hp.host, hp.port, 3500);
-        if (!result.alive) {
-          await docSnap.ref.delete();
-          removedCount++;
-        } else {
-          await docSnap.ref.update({ ping: result.ping });
-          aliveCount++;
-        }
-      });
-
-      await Promise.all(checks);
-
+    if (!docs.length) {
       return NextResponse.json({
         success: true,
-        total: serversSnap.size,
-        removedCount,
-        aliveCount,
+        total: 0,
+        removed: 0,
+        alive: 0,
       });
     }
 
-    // 2. VIP User Auto-Switch to Fastest Server
-    const { tgId, protocol } = body;
-    if (!tgId || !protocol) {
-      return NextResponse.json({ error: "Missing parameters" }, { status: 400 });
-    }
+    const keys = docs.map((d) => String(d.data()?.key || ""));
+    const results = await checkKeysBatchRealDelay(keys);
 
-    const userSnap = await adminDb.collection("users").doc(String(tgId)).get();
-    if (!userSnap.exists) {
-      return NextResponse.json({ error: "User not found" }, { status: 404 });
-    }
+    const batch = adminDb.batch();
+    let removed = 0;
 
-    const userData = userSnap.data()!;
-    if (!userData.isPremium) {
-      return NextResponse.json({ error: "VIP Only" }, { status: 403 });
-    }
+    docs.forEach((d, idx) => {
+      const res = results[idx];
+      if (!res || !res.alive) {
+        batch.delete(d.ref);
+        removed++;
+      } else {
+        batch.update(d.ref, { ping: res.ping });
+      }
+    });
 
-    const serversSnap = await adminDb
-      .collection("servers")
-      .where("category", "==", protocol)
-      .get();
-
-    if (serversSnap.empty) {
-      return NextResponse.json({ error: "No servers available" }, { status: 404 });
-    }
-
-    let bestServer: any = null;
-    let lowestPing = 99999;
-
-    await Promise.all(
-      serversSnap.docs.map(async (docSnap) => {
-        const srv = { id: docSnap.id, ...docSnap.data() } as any;
-        const hp = extractHostPortFromKey(srv.key || "");
-        if (!hp) return;
-        const res = await checkTcpPing(hp.host, hp.port, 3000);
-        if (res.alive && res.ping < lowestPing) {
-          lowestPing = res.ping;
-          bestServer = { ...srv, latency: res.ping };
-        }
-      })
-    );
-
-    if (!bestServer) {
-      return NextResponse.json(
-        { error: "လက်ရှိအချိန်တွင် ချိတ်ဆက်နိုင်သော Server မတွေ့ပါ။" },
-        { status: 404 }
-      );
-    }
-
-    await adminDb
-      .collection("users")
-      .doc(String(tgId))
-      .update({
-        [protocol === "outline" ? "selectedOutlineServerId" : "selectedV2rayServerId"]:
-          bestServer.id,
-      });
+    await batch.commit();
 
     return NextResponse.json({
       success: true,
-      server: bestServer,
+      total: docs.length,
+      removed,
+      alive: docs.length - removed,
     });
   } catch (error) {
-    console.error("Health API Error:", error);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    console.error("Health Cleanup Error:", error);
+    return NextResponse.json(
+      { success: false, error: "Health check failed" },
+      { status: 500 }
+    );
   }
+}
+
+export async function GET() {
+  return POST();
 }
