@@ -14,92 +14,40 @@ export async function OPTIONS() {
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    const secret = searchParams.get("key") || "";
-    const format = (searchParams.get("format") || "raw").toLowerCase();
-    const category = (searchParams.get("category") || "all").toLowerCase();
+    const key = (searchParams.get("key") || "").trim();
 
-    // Admin Secret စစ်ဆေးခြင်း (Vercel Env ထဲက ADMIN_SECRET သို့မဟုတ် BOT_TOKEN ၏ အစ 16 လုံး)
-    const validSecret =
+    const validSecret = (
       process.env.ADMIN_SECRET ||
-      (process.env.TELEGRAM_BOT_TOKEN || "").slice(0, 16);
+      (process.env.TELEGRAM_BOT_TOKEN || "").slice(0, 16)
+    ).trim();
 
-    if (!validSecret || secret !== validSecret) {
-      return NextResponse.json(
-        { error: "Unauthorized: Invalid Admin Key" },
-        { status: 403, headers: CORS_HEADERS }
-      );
-    }
-
-    const snap = await adminDb.collection("servers").get();
-    let servers = snap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as {
-        name?: string;
-        category?: string;
-        tier?: string;
-        key?: string;
-        ping?: number;
-        country?: string;
-        flag?: string;
-      }),
-    }));
-
-    if (category === "v2ray" || category === "outline") {
-      servers = servers.filter((s) => (s.category || "").toLowerCase() === category);
-    }
-
-    // JSON Format ဖြင့် လိုချင်ပါက
-    if (format === "json") {
-      return NextResponse.json(
-        {
-          total: servers.length,
-          exportedAt: new Date().toISOString(),
-          servers: servers.map((s) => ({
-            id: s.id,
-            name: s.name || "",
-            category: s.category || "v2ray",
-            tier: s.tier || "trial",
-            country: s.country || "",
-            ping: s.ping || 0,
-            key: (s.key || "").trim(),
-          })),
-        },
-        { status: 200, headers: CORS_HEADERS }
-      );
-    }
-
-    // Base64 Format ဖြင့် လိုချင်ပါက (?format=base64)
-    const rawLines = servers
-      .map((s) => (s.key || "").trim())
-      .filter(Boolean)
-      .join("\n");
-
-    if (format === "base64") {
-      const encoded = Buffer.from(rawLines, "utf-8").toString("base64");
-      return new NextResponse(encoded, {
-        status: 200,
-        headers: {
-          ...CORS_HEADERS,
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cache-Control": "no-store",
-        },
+    if (!validSecret || key !== validSecret) {
+      return new NextResponse("Unauthorized", {
+        status: 403,
+        headers: CORS_HEADERS,
       });
     }
 
-    // Default: Raw Text (တစ်ကြောင်းလျှင် Key တစ်ခု)
+    const snap = await adminDb.collection("servers").get();
+    const rawLines = snap.docs
+      .map((d) => String(d.data()?.key || "").trim())
+      .filter(Boolean)
+      .join("\n");
+
     return new NextResponse(rawLines, {
       status: 200,
       headers: {
         ...CORS_HEADERS,
         "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "no-store",
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        "Profile-Title": "K-MMR Admin All Servers",
       },
     });
   } catch (error) {
-    console.error("Admin Export Error:", error);
-    return NextResponse.json(
-      { error: "Internal Server Error" },
-      { status: 500, headers: CORS_HEADERS }
-    );
+    console.error("Admin Sub Export Error:", error);
+    return new NextResponse("Internal Server Error", {
+      status: 500,
+      headers: CORS_HEADERS,
+    });
   }
 }
