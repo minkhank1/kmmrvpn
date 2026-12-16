@@ -1,123 +1,130 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
-import {
-  applyCustomRemarkSafe,
-  checkTcpPing,
-  extractHostPortFromKey,
-} from "@/lib/serverGeoHealth";
+import { checkKeysBatchRealDelay, applyCustomRemarkSafe } from "@/lib/serverGeoHealth";
 
 export async function GET(
   _request: Request,
-  { params }: { params: { token: string } }
+  context: { params: Promise<{ token: string }> }
 ) {
+  const { token } = await context.params;
+  const noCacheHeaders = {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0",
+    "Profile-Update-Interval": "1",
+  };
+
   try {
-    const cleanToken = decodeURIComponent(params.token || "")
-      .split("#")[0]
-      .trim();
-
-    if (!cleanToken) {
-      return new NextResponse("Invalid token", { status: 403 });
-    }
-
-    const usersSnap = await adminDb
+    const userSnap = await adminDb
       .collection("users")
-      .where("accessKeyToken", "==", cleanToken)
+      .where("accessKeyToken", "==", token)
       .limit(1)
       .get();
 
-    if (usersSnap.empty) {
-      return new NextResponse("Invalid or revoked key", { status: 403 });
+    if (userSnap.empty) {
+      const invalidFake = `vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443?security=none&type=tcp#${encodeURIComponent(
+        "⛔ Key ပျက်ပြယ်သွားပါပြီ - Key အသစ်ပြန်ထုတ်ပါ"
+      )}`;
+      return new NextResponse(Buffer.from(invalidFake).toString("base64"), {
+        status: 200,
+        headers: noCacheHeaders,
+      });
     }
 
-    const userDoc = usersSnap.docs[0];
-    const userData = userDoc.data();
-    const isExpired =
-      (userData.expireAt || 0) < Date.now() || userData.isActive === false;
+    const userDoc = userSnap.docs[0];
+    const user = userDoc.data();
+    const isExpired = (Number(user.expireAt) || 0) < Date.now() || !user.isActive;
 
+    // 1. Expired Fake Key for V2Ray Client
     if (isExpired) {
-      return new NextResponse("Subscription expired", { status: 403 });
+      const expiredFake = `vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443?security=none&type=tcp#${encodeURIComponent(
+        "⛔ သက်တမ်းကုန်ဆုံးပါသည် (K-MMR VPN)"
+      )}`;
+      return new NextResponse(Buffer.from(expiredFake).toString("base64"), {
+        status: 200,
+        headers: noCacheHeaders,
+      });
     }
 
-    const allV2raySnap = await adminDb
+    // 2. Fetch V2Ray Servers allowed for this user
+    const srvSnap = await adminDb
       .collection("servers")
       .where("category", "==", "v2ray")
       .get();
 
-    const allowedServers = allV2raySnap.docs
+    const allowedServers = srvSnap.docs
       .map((d) => ({ id: d.id, ...(d.data() as any) }))
-      .filter((s) => userData.isPremium || s.tier === "trial");
+      .filter((s) => user.isPremium || s.tier === "trial");
 
-    if (!allowedServers.length) {
-      return new NextResponse("No servers available", { status: 404 });
+    if (allowedServers.length === 0) {
+      const emptyFake = `vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443?security=none&type=tcp#${encodeURIComponent(
+        "⚠️ လက်ရှိ V2Ray Server မရှိသေးပါ"
+      )}`;
+      return new NextResponse(Buffer.from(emptyFake).toString("base64"), {
+        status: 200,
+        headers: noCacheHeaders,
+      });
     }
 
-    // 1. Check user's currently selected server first
-    let chosenServer = allowedServers.find(
-      (s) => s.id === userData.selectedV2rayServerId
-    );
+    // Only pick the SINGLE selected server (not all servers)
+    let chosen =
+      allowedServers.find((s) => s.id === user.selectedV2rayServerId) ||
+      allowedServers[0];
 
-    if (chosenServer) {
-      const parsed = extractHostPortFromKey(chosenServer.key || "");
-      const probe = parsed
-        ? await checkTcpPing(parsed.host, parsed.port, 2500)
-        : { alive: false, ping: 9999 };
+    // 3. Auto-Switch & Delete Dead Server if enabled
+    const autoSwitchEnabled = user.autoSwitch !== false;
+    if (autoSwitchEnabled && chosen) {
+      const [firstCheck] = await checkKeysBatchRealDelay([chosen.key]);
+      if (!firstCheck || !firstCheck.alive) {
+        const failedCountry = chosen.country;
+        const failedId = chosen.id;
 
-      if (!probe.alive) {
-        chosenServer = undefined; // Trigger auto-failover
-      }
-    }
+        // Delete dead server from Firestore
+        await adminDb.collection("servers").doc(failedId).delete().catch(() => {});
 
-    // 2. Auto-failover to a working server if selected one is dead or unset
-    if (!chosenServer) {
-      for (const candidate of allowedServers) {
-        const parsed = extractHostPortFromKey(candidate.key || "");
-        if (!parsed) continue;
-        const probe = await checkTcpPing(parsed.host, parsed.port, 2500);
-        if (probe.alive) {
-          chosenServer = candidate;
-          await userDoc.ref.update({ selectedV2rayServerId: candidate.id });
-          break;
+        const remaining = allowedServers.filter((s) => s.id !== failedId);
+        // Priority 1: Same country first, Priority 2: Other countries
+        const sameCountry = remaining.filter((s) => s.country === failedCountry);
+        const otherCountry = remaining.filter((s) => s.country !== failedCountry);
+        const orderedCandidates = [...sameCountry, ...otherCountry];
+
+        if (orderedCandidates.length > 0) {
+          const checks = await checkKeysBatchRealDelay(
+            orderedCandidates.map((c) => c.key)
+          );
+          let replacement = null;
+          for (let i = 0; i < orderedCandidates.length; i++) {
+            if (checks[i]?.alive) {
+              replacement = orderedCandidates[i];
+              break;
+            } else {
+              await adminDb
+                .collection("servers")
+                .doc(orderedCandidates[i].id)
+                .delete()
+                .catch(() => {});
+            }
+          }
+
+          if (replacement) {
+            chosen = replacement;
+            await userDoc.ref.update({ selectedV2rayServerId: replacement.id });
+          }
         }
       }
     }
 
-    // Fallback to first allowed server if all probes timed out
-    if (!chosenServer) {
-      chosenServer = allowedServers[0];
-    }
+    // Return ONLY the single selected server key
+    const singleKeyLine = applyCustomRemarkSafe(
+      chosen.key,
+      `${chosen.flag || "🌐"} ${chosen.name} | @kmmrvpn`
+    );
 
-    // Build output list (put chosenServer at top, followed by remaining allowed servers)
-    const orderedServers = [
-      chosenServer,
-      ...allowedServers.filter((s) => s.id !== chosenServer!.id),
-    ];
-
-    const formattedKeys = orderedServers
-      .map((srv) => {
-        const flag = srv.flag || "🇺🇸";
-        return applyCustomRemarkSafe(
-          String(srv.key || ""),
-          `${flag} Join Telegram @kmmrvpn`
-        );
-      })
-      .filter(Boolean)
-      .join("\n");
-
-    const base64Body = Buffer.from(formattedKeys, "utf-8").toString("base64");
-
-    return new NextResponse(base64Body, {
+    return new NextResponse(Buffer.from(singleKeyLine).toString("base64"), {
       status: 200,
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "no-store",
-        "Profile-Title": "K-MMR VPN",
-        "Subscription-Userinfo": `expire=${Math.floor(
-          (userData.expireAt || Date.now()) / 1000
-        )}`,
-      },
+      headers: noCacheHeaders,
     });
-  } catch (error) {
-    console.error("V2Ray Sub Error:", error);
-    return new NextResponse("Internal Server Error", { status: 500 });
+  } catch (e) {
+    console.error("V2Ray Sub Error:", e);
+    return new NextResponse("", { status: 500, headers: noCacheHeaders });
   }
 }
