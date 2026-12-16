@@ -224,6 +224,7 @@ export async function POST(request: Request) {
 
     if (action === "save_settings") {
       const updateData: Record<string, any> = {};
+      if (body.githubRepoUrl !== undefined) updateData.githubRepoUrl = body.githubRepoUrl;
       if (body.channelLink !== undefined) updateData.channelLink = body.channelLink;
       if (body.adminUsername !== undefined) updateData.adminUsername = body.adminUsername;
       if (body.sourceChannelUsername !== undefined) updateData.sourceChannelUsername = body.sourceChannelUsername;
