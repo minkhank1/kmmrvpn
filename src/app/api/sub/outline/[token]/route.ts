@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
 import { checkKeysBatchRealDelay } from "@/lib/serverGeoHealth";
 
-function parseShadowsocksForOutlineJson(ssUri: string, customName: string) {
+function parseShadowsocksForOutlineJson(ssUri: string) {
   try {
     const clean = ssUri.trim().split("#")[0];
     const withoutProto = clean.replace(/^ss:\/\//i, "");
@@ -27,13 +27,13 @@ function parseShadowsocksForOutlineJson(ssUri: string, customName: string) {
     const method = decodedUser.slice(0, methodSep);
     const password = decodedUser.slice(methodSep + 1);
 
+    // Outline ssconf:// strictly allows ONLY: server, server_port, password, method, prefix
     return {
       server,
       server_port,
       password,
       method,
       prefix: "",
-      name: customName,
     };
   } catch {
     return null;
@@ -74,17 +74,12 @@ export async function GET(
     const user = userDoc.data();
     const isExpired = (Number(user.expireAt) || 0) < Date.now() || !user.isActive;
 
-    // 1. Expired Fake Key / Message for Outline Client
+    // 1. Expired Error Message for Outline Client (Outline displays error.message directly)
     if (isExpired) {
       return NextResponse.json(
         {
-          server: "127.0.0.1",
-          server_port: 443,
-          password: "expired-kmmr-vpn",
-          method: "chacha20-ietf-poly1305",
-          name: "⛔ သက်တမ်းကုန်ဆုံးပါသည် (K-MMR VPN)",
           error: {
-            message: "⛔ သက်တမ်းကုန်ဆုံးပါသည် — Telegram Mini App တွင် သက်တမ်းပြန်တိုးပါ။",
+            message: "⛔ သက်တမ်းကုန်ဆုံးပါသည် — K-MMR VPN Mini App တွင် သက်တမ်းပြန်တိုးပါ။",
           },
         },
         { status: 200, headers: noCacheHeaders }
@@ -120,11 +115,9 @@ export async function GET(
         const failedCountry = chosen.country;
         const failedId = chosen.id;
 
-        // Delete dead server from Firestore
         await adminDb.collection("servers").doc(failedId).delete().catch(() => {});
 
         const remaining = allowedServers.filter((s) => s.id !== failedId);
-        // Priority 1: Same country servers first, Priority 2: Other countries
         const sameCountry = remaining.filter((s) => s.country === failedCountry);
         const otherCountry = remaining.filter((s) => s.country !== failedCountry);
         const orderedCandidates = [...sameCountry, ...otherCountry];
@@ -139,7 +132,6 @@ export async function GET(
               replacement = orderedCandidates[i];
               break;
             } else {
-              // Also clean up dead candidate
               await adminDb
                 .collection("servers")
                 .doc(orderedCandidates[i].id)
@@ -156,10 +148,7 @@ export async function GET(
       }
     }
 
-    const outlineConfig = parseShadowsocksForOutlineJson(
-      chosen.key,
-      `${chosen.flag || "🌐"} ${chosen.name} (K-MMR VPN)`
-    );
+    const outlineConfig = parseShadowsocksForOutlineJson(chosen.key);
 
     if (!outlineConfig) {
       return NextResponse.json(
