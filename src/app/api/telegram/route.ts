@@ -3,13 +3,86 @@ import { adminDb } from "@/lib/firebaseAdmin";
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const FORCE_CHANNEL = process.env.FORCE_JOIN_CHANNEL || "@Farah_VPN";
+const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://kmmrvpn-two.vercel.app/";
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
+
+    // A. Telegram Bot Webhook Update (/start command handler)
+    if (body.message && body.message.chat) {
+      const chatId = String(body.message.chat.id);
+      const text = String(body.message.text || "").trim();
+      const firstName = String(body.message.from?.first_name || "မိတ်ဆွေ");
+
+      if (text.startsWith("/start") && BOT_TOKEN) {
+        const sysSnap = await adminDb.collection("settings").doc("global").get();
+        const channelLink =
+          (sysSnap.exists && sysSnap.data()?.channelLink) || "https://t.me/Farah_VPN";
+
+        const welcomeText =
+          `မင်္ဂလာပါ ${firstName} 👋\n\n` +
+          `🚀 **K-MMR VPN** မှ ကြိုဆိုပါတယ်!\n` +
+          `• မြန်နှုန်းမြင့် Outline & V2Ray Server များ\n` +
+          `• Free Trial (၃ ရက်စာ) အခမဲ့ အသုံးပြုခွင့်\n` +
+          `• Server များကို စိတ်ကြိုက် တိုက်ရိုက်ပြောင်းလဲနိုင်မှု\n\n` +
+          `အသုံးပြုရန် အောက်ပါ Official Channel ကို Join ပြုလုပ်ပြီး **K-MMR VPN ဖွင့်မည်** ခလုတ်ကို နှိပ်ပါ 👇`;
+
+        await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: welcomeText,
+            parse_mode: "Markdown",
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  {
+                    text: "🚀 K-MMR VPN ဖွင့်မည်",
+                    web_app: { url: APP_URL },
+                  },
+                ],
+                [
+                  {
+                    text: "📢 Official Channel Join မည်",
+                    url: channelLink,
+                  },
+                ],
+              ],
+            },
+          }),
+        });
+      }
+
+      return NextResponse.json({ ok: true });
+    }
+
     const { action } = body;
 
-    // 1. Check Channel Subscription
+    // 1. Setup Telegram Bot Webhook (One-Click from Admin Settings)
+    if (action === "set_webhook") {
+      if (!BOT_TOKEN) {
+        return NextResponse.json(
+          { success: false, error: "TELEGRAM_BOT_TOKEN မထည့်ရသေးပါ။" },
+          { status: 500 }
+        );
+      }
+      const webhookUrl = String(body.webhookUrl || `${APP_URL.replace(/\/$/, "")}/api/telegram`);
+      const res = await fetch(
+        `https://api.telegram.org/bot${BOT_TOKEN}/setWebhook?url=${encodeURIComponent(webhookUrl)}`
+      );
+      const data = await res.json();
+      if (data.ok) {
+        return NextResponse.json({ success: true });
+      }
+      return NextResponse.json(
+        { success: false, error: data.description || "Webhook ချိတ်ဆက်မှု မအောင်မြင်ပါ။" },
+        { status: 400 }
+      );
+    }
+
+    // 2. Check Channel Subscription
     if (action === "check_sub") {
       const tgId = String(body.tgId || "").trim();
       if (!tgId || !BOT_TOKEN) {
@@ -35,7 +108,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ isSubscribed });
     }
 
-    // 2. Send Bot Message (Text or Photo + Inline WebApp / URL Button)
+    // 3. Send Bot Message (Text or Photo + Inline WebApp / URL Button)
     if (action === "send_message") {
       if (!BOT_TOKEN) {
         return NextResponse.json(
@@ -91,7 +164,6 @@ export async function POST(request: Request) {
           let tgRes: Response;
 
           if (imageUrl) {
-            // Support Data URL (uploaded file) or HTTPS Image URL
             if (imageUrl.startsWith("data:image/")) {
               const matches = imageUrl.match(/^data:(image\/\w+);base64,(.+)$/);
               if (matches) {
