@@ -15,11 +15,12 @@ const SUPER_ADMIN_ID = process.env.NEXT_PUBLIC_ADMIN_TG_ID || "8856358014";
 
 export default function SecretAdminWebPage() {
   const params = useParams();
-  const secretParam = String(params?.secret || "");
+  const secretParam = String(params?.secret || "").trim();
   const expectedSecret = (process.env.NEXT_PUBLIC_ADMIN_URL_SECRET || "kmmr-admin-9x72").trim();
 
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [passcodeInput, setPasscodeInput] = useState("");
+  const [checkingPass, setCheckingPass] = useState(false);
   const [authError, setAuthError] = useState("");
   const [domain, setDomain] = useState("");
 
@@ -100,15 +101,31 @@ export default function SecretAdminWebPage() {
     );
   }
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const expectedPass = (process.env.NEXT_PUBLIC_ADMIN_PASSCODE || "202699").trim();
-    if (passcodeInput.trim() === expectedPass) {
-      sessionStorage.setItem("kmmr_admin_unlocked", "true");
-      setIsUnlocked(true);
-      setAuthError("");
-    } else {
-      setAuthError("Admin Passcode မှားယွင်းနေပါသည်။");
+    setCheckingPass(true);
+    setAuthError("");
+    try {
+      const res = await fetch("/api/admin/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          passcode: passcodeInput.trim(),
+          secret: secretParam,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        sessionStorage.setItem("kmmr_admin_unlocked", "true");
+        setIsUnlocked(true);
+        setAuthError("");
+      } else {
+        setAuthError(data.error || "Admin Passcode မှားယွင်းနေပါသည်။");
+      }
+    } catch {
+      setAuthError("ချိတ်ဆက်မှု အခက်အခဲရှိနေပါသည်။ ထပ်မံကြိုးစားပါ။");
+    } finally {
+      setCheckingPass(false);
     }
   };
 
@@ -148,9 +165,10 @@ export default function SecretAdminWebPage() {
 
           <button
             type="submit"
+            disabled={checkingPass}
             className="w-full py-3 rounded-xl bg-[#2aa8ff] text-slate-950 font-bold text-sm"
           >
-            Admin Panel ဖွင့်မည်
+            {checkingPass ? "စစ်ဆေးနေသည်..." : "Admin Panel ဖွင့်မည်"}
           </button>
         </form>
       </div>
