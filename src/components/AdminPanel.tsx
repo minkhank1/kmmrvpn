@@ -34,6 +34,9 @@ import {
   GitBranch,
   Image as ImageIcon,
   LogOut,
+  Copy,
+  Check,
+  Rss,
 } from "lucide-react";
 import {
   parseSingleServerKey,
@@ -134,6 +137,24 @@ export default function AdminPanel({
   const [cleaningUsers, setCleaningUsers] = useState(false);
   const [cleaningDeadServers, setCleaningDeadServers] = useState(false);
   const [deletingAllServers, setDeletingAllServers] = useState(false);
+  const [copiedSubType, setCopiedSubType] = useState<"sub" | "raw" | null>(null);
+
+  // Admin Live Subscription URL
+  const exportKey = (
+    process.env.NEXT_PUBLIC_ADMIN_EXPORT_KEY ||
+    process.env.NEXT_PUBLIC_ADMIN_SECRET ||
+    "kmmr-live-export"
+  ).trim();
+  const baseHost = domain || (typeof window !== "undefined" ? window.location.host : "kmmrvpn-two.vercel.app");
+  const adminLiveSubUrl = `https://${baseHost}/api/admin/export?key=${encodeURIComponent(exportKey)}`;
+  const adminLiveRawUrl = `${adminLiveSubUrl}&format=raw`;
+
+  const handleCopyLiveSub = (type: "sub" | "raw") => {
+    const targetUrl = type === "sub" ? adminLiveSubUrl : adminLiveRawUrl;
+    navigator.clipboard.writeText(targetUrl);
+    setCopiedSubType(type);
+    setTimeout(() => setCopiedSubType(null), 2000);
+  };
 
   // Server Modal States
   const [showServerModal, setShowServerModal] = useState(false);
@@ -692,6 +713,48 @@ export default function AdminPanel({
       {/* 1. SERVERS */}
       {adminSection === "servers" && (
         <div className="space-y-3">
+          {/* Admin Live Subscription URL Card (Visible in both TG Mini App & Web Admin URL) */}
+          <div className="bg-[#151e32] p-3.5 rounded-2xl border border-cyan-500/30 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                <Rss className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Admin Live Subscription URL (All Servers)</span>
+              </span>
+              <span className="text-[10px] text-slate-400">V2Ray Import</span>
+            </div>
+            <div className="bg-[#0b1120] p-2.5 rounded-xl border border-slate-800 flex items-center justify-between gap-2">
+              <code className="text-[11px] text-slate-300 font-mono truncate">
+                {adminLiveSubUrl}
+              </code>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleCopyLiveSub("sub")}
+                  className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[10px] font-bold flex items-center gap-1"
+                >
+                  {copiedSubType === "sub" ? (
+                    <Check className="w-3 h-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                  <span>{copiedSubType === "sub" ? "Copied" : "Sub URL"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopyLiveSub("raw")}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 text-[10px] font-bold flex items-center gap-1"
+                >
+                  {copiedSubType === "raw" ? (
+                    <Check className="w-3 h-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                  <span>{copiedSubType === "raw" ? "Copied" : "Raw"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -1057,7 +1120,6 @@ export default function AdminPanel({
             className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
           />
 
-          {/* Photo Upload / URL */}
           <div className="bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
@@ -1263,12 +1325,12 @@ export default function AdminPanel({
             </h3>
             <div className="bg-[#0b1120] p-2.5 rounded-xl border border-slate-800 flex items-center justify-between gap-2">
               <code className="text-[11px] text-cyan-400 truncate">
-                https://{domain}/admin/&lt;ADMIN_URL_SECRET&gt;
+                https://{baseHost}/admin/&lt;ADMIN_URL_SECRET&gt;
               </code>
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard.writeText(`https://${domain}/admin/`);
+                  navigator.clipboard.writeText(`https://${baseHost}/admin/`);
                   alert("Admin Base URL ကို Copy ကူးပြီးပါပြီ။");
                 }}
                 className="px-2.5 py-1 rounded-lg bg-slate-800 text-[10px] font-bold text-white shrink-0"
