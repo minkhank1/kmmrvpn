@@ -32,6 +32,8 @@ import {
   X,
   Globe,
   GitBranch,
+  Image as ImageIcon,
+  LogOut,
 } from "lucide-react";
 import {
   parseSingleServerKey,
@@ -72,6 +74,7 @@ export interface UserProfile {
   keyResetHistory?: number[];
   selectedOutlineServerId?: string;
   selectedV2rayServerId?: string;
+  autoSwitch?: boolean;
 }
 
 interface AdminPanelProps {
@@ -87,6 +90,7 @@ interface AdminPanelProps {
   initialSourceChannel: string;
   initialScrapeHours: number;
   lastScrapeAt: number;
+  onLogout?: () => void;
 }
 
 function toSafeDateInputValue(ts: number | undefined): string {
@@ -119,8 +123,11 @@ export default function AdminPanel({
   initialSourceChannel,
   initialScrapeHours,
   lastScrapeAt,
+  onLogout,
 }: AdminPanelProps) {
-  const [adminSection, setAdminSection] = useState<"servers" | "users" | "packages" | "broadcast" | "settings">("servers");
+  const [adminSection, setAdminSection] = useState<
+    "servers" | "users" | "packages" | "broadcast" | "settings"
+  >("servers");
   const [adminServerFilter, setAdminServerFilter] = useState<string>("all");
   const [adminServerSearch, setAdminServerSearch] = useState<string>("");
   const [adminUserCategory, setAdminUserCategory] = useState<"all" | "vip" | "trial" | "online">("all");
@@ -157,9 +164,10 @@ export default function AdminPanel({
   const [pkgPrice, setPkgPrice] = useState(5000);
   const [editingPkg, setEditingPkg] = useState<PackageItem | null>(null);
 
-  // Broadcast States
+  // Broadcast States (with Photo support)
   const [msgTarget, setMsgTarget] = useState("ALL");
   const [msgBody, setMsgBody] = useState("");
+  const [msgImageUrl, setMsgImageUrl] = useState("");
   const [msgBtnText, setMsgBtnText] = useState("🚀 K-MMR VPN ဖွင့်မည်");
   const [msgBtnUrl, setMsgBtnUrl] = useState("https://kmmrvpn-two.vercel.app/");
   const [sendingMsg, setSendingMsg] = useState(false);
@@ -175,9 +183,16 @@ export default function AdminPanel({
   const [scrapeIntervalHours, setScrapeIntervalHours] = useState<number>(initialScrapeHours || 6);
   const [scrapingNow, setScrapingNow] = useState(false);
   const [savingScraperSettings, setSavingScraperSettings] = useState(false);
+  const [localLastScrapeAt, setLocalLastScrapeAt] = useState<number>(lastScrapeAt || 0);
+
+  const effectiveLastScrape = Math.max(lastScrapeAt || 0, localLastScrapeAt || 0);
 
   const existingDuplicateServer = newKeyInput.trim()
-    ? servers.find((s) => s.id !== editingServer?.id && getCanonicalKeyBase(s.key) === getCanonicalKeyBase(newKeyInput))
+    ? servers.find(
+        (s) =>
+          s.id !== editingServer?.id &&
+          getCanonicalKeyBase(s.key) === getCanonicalKeyBase(newKeyInput)
+      )
     : undefined;
 
   const closeServerModal = () => {
@@ -235,30 +250,49 @@ export default function AdminPanel({
     e.preventDefault();
     if (!newKeyInput.trim() || existingDuplicateServer) return;
     const parsed = parseSingleServerKey(newKeyInput);
+    const finalKey =
+      editingServer && newKeyInput.trim() === editingServer.key.trim()
+        ? editingServer.key
+        : parsed
+        ? parsed.formattedKey
+        : newKeyInput.trim();
+
     const payload = {
       name: newServerName.trim(),
       country: newServerCountry.trim(),
       flag: newServerFlag.trim(),
       category: newServerCategory,
       tier: newServerTier,
-      key: parsed ? parsed.formattedKey : newKeyInput.trim(),
+      key: finalKey,
       ping: Number(newServerPing) || 80,
       addedBy: editingServer?.addedBy || "admin",
     };
-    if (editingServer) {
-      await updateDoc(doc(db, "servers", editingServer.id), payload);
-      alert("✅ Server ပြင်ဆင်ပြီးပါပြီ!");
-    } else {
-      await addDoc(collection(db, "servers"), { ...payload, createdAt: Date.now() });
-      alert("✅ Server အသစ်ထည့်သွင်းပြီးပါပြီ!");
+
+    try {
+      if (editingServer) {
+        await updateDoc(doc(db, "servers", editingServer.id), payload);
+        alert("✅ Server အချက်အလက် ပြင်ဆင်ပြီးပါပြီ!");
+      } else {
+        await addDoc(collection(db, "servers"), { ...payload, createdAt: Date.now() });
+        alert("✅ Server အသစ်ထည့်သွင်းပြီးပါပြီ!");
+      }
+      closeServerModal();
+    } catch (err) {
+      console.error(err);
+      alert("Server သိမ်းဆည်းရာတွင် အခက်အခဲရှိနေပါသည်။");
     }
-    closeServerModal();
+  };
+
+  const handleQuickToggleTier = async (srv: ServerItem) => {
+    const nextTier = srv.tier === "premium" ? "trial" : "premium";
+    await updateDoc(doc(db, "servers", srv.id), { tier: nextTier });
   };
 
   const handleBulkAddServers = async (e: React.FormEvent) => {
     e.preventDefault();
     const parsedList = extractAllKeysFromText(bulkKeysText);
-    if (parsedList.length === 0) return alert("Server Link (ss://, vless://, vmess://) မတွေ့ပါ။");
+    if (parsedList.length === 0)
+      return alert("Server Link (ss://, vless://, vmess://) မတွေ့ပါ။");
     setBulkAdding(true);
     try {
       const existingBases = new Set(servers.map((s) => getCanonicalKeyBase(s.key)));
@@ -287,7 +321,9 @@ export default function AdminPanel({
         added++;
       }
       closeServerModal();
-      alert(`✅ Bulk Add ပြီးပါပြီ!\n• အသစ်ထည့်ပြီး: ${added} ခု\n• ထပ်နေ၍ ကျော်လိုက်သည်: ${skipped} ခု`);
+      alert(
+        `✅ Bulk Add ပြီးပါပြီ!\n• အသစ်ထည့်ပြီး: ${added} ခု\n• ထပ်နေ၍ ကျော်လိုက်သည်: ${skipped} ခု`
+      );
     } finally {
       setBulkAdding(false);
     }
@@ -295,7 +331,12 @@ export default function AdminPanel({
 
   const handleCleanupDeadServers = async () => {
     if (servers.length === 0) return alert("စစ်ဆေးရန် Server မရှိသေးပါ။");
-    if (!confirm(`လက်ရှိ Server (${servers.length}) ခုလုံးကို ချိတ်ဆက်စစ်ဆေးပြီး Dead Server များကို ဖျက်ပစ်မည်လား?`)) return;
+    if (
+      !confirm(
+        `လက်ရှိ Server (${servers.length}) ခုလုံးကို ချိတ်ဆက်စစ်ဆေးပြီး Dead Server များကို ဖျက်ပစ်မည်လား?`
+      )
+    )
+      return;
     setCleaningDeadServers(true);
     try {
       const res = await fetch("/api/health", {
@@ -323,7 +364,12 @@ export default function AdminPanel({
 
   const handleDeleteAllServers = async () => {
     if (servers.length === 0) return alert("ဖျက်ရန် Server မရှိပါ။");
-    if (!confirm(`⚠️ သတိပေးချက်: ထည့်ထားသမျှ Server (${servers.length}) ခုလုံးကို အပြီးတိုင် ဖျက်ပစ်မှာ သေချာပါသလား?`)) return;
+    if (
+      !confirm(
+        `⚠️ သတိပေးချက်: ထည့်ထားသမျှ Server (${servers.length}) ခုလုံးကို အပြီးတိုင် ဖျက်ပစ်မှာ သေချာပါသလား?`
+      )
+    )
+      return;
     setDeletingAllServers(true);
     try {
       const batch = writeBatch(db);
@@ -347,7 +393,11 @@ export default function AdminPanel({
       });
       setEditingPkg(null);
     } else {
-      await addDoc(collection(db, "packages"), { name: pkgName, days: Number(pkgDays), price: Number(pkgPrice) });
+      await addDoc(collection(db, "packages"), {
+        name: pkgName,
+        days: Number(pkgDays),
+        price: Number(pkgPrice),
+      });
     }
     setPkgName("");
     setPkgDays(30);
@@ -355,9 +405,21 @@ export default function AdminPanel({
     alert("Package သိမ်းဆည်းပြီးပါပြီ!");
   };
 
+  const handleSelectBroadcastImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setMsgImageUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSendBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!msgBody.trim()) return;
+    if (!msgBody.trim() && !msgImageUrl.trim()) return;
     setSendingMsg(true);
     try {
       const res = await fetch("/api/telegram", {
@@ -367,13 +429,23 @@ export default function AdminPanel({
           action: "send_message",
           targetTgId: msgTarget,
           messageText: msgBody,
+          imageUrl: msgImageUrl.trim(),
           buttonText: msgBtnText.trim(),
           buttonUrl: msgBtnUrl.trim(),
         }),
       });
       const data = await res.json();
-      alert(`Message ပေးပို့ပြီးပါပြီ! (${data.sentCount || 0} ဦး)`);
-      setMsgBody("");
+      if (data.success) {
+        alert(
+          `✅ Message ပေးပို့ပြီးပါပြီ!\n• အောင်မြင်: ${data.sentCount || 0} ဦး\n• မအောင်မြင်: ${
+            data.failedCount || 0
+          } ဦး`
+        );
+        setMsgBody("");
+        setMsgImageUrl("");
+      } else {
+        alert(data.error || "Message ပေးပို့မှု မအောင်မြင်ပါ။");
+      }
     } finally {
       setSendingMsg(false);
     }
@@ -386,22 +458,31 @@ export default function AdminPanel({
       await updateDoc(doc(db, "settings", "global"), {
         githubRepoUrl: githubRepoInput.trim(),
       });
-      alert("✅ GitHub Repository Link ကို သိမ်းဆည်းပြီးပါပြီ!");
+      alert("✅ GitHub Subscription URL ကို သိမ်းဆည်းပြီးပါပြီ!");
     } finally {
       setSavingGithubRepo(false);
     }
   };
 
   const handleSyncGithubNow = async () => {
-    if (!githubRepoInput.trim()) return alert("GitHub Repository Link အရင်ထည့်ပါ။");
+    if (!githubRepoInput.trim()) return alert("GitHub Subscription URL အရင်ထည့်ပါ။");
     setSyncingGithubNow(true);
     try {
       await updateDoc(doc(db, "settings", "global"), {
         githubRepoUrl: githubRepoInput.trim(),
       });
-      const res = await fetch("/api/cron/scrape?force=true");
+      const res = await fetch("/api/cron/scrape?force=true&source=github");
       const data = await res.json();
-      alert(data.success ? "✅ GitHub Repo ချိတ်ဆက် Sync လုပ်ပြီးပါပြီ!" : data.message || "စစ်ဆေးမှု ပြီးဆုံးပါပြီ။");
+      if (data.lastScrapeAt) setLocalLastScrapeAt(data.lastScrapeAt);
+      if (data.success) {
+        alert(
+          `✅ GitHub Subscription မှ Server ထည့်သွင်းပြီးပါပြီ!\n• စစ်ဆေးပြီး: ${
+            data.scannedPosts ?? 0
+          } ခု\n• Server အသစ်ထည့်ပြီး: ${data.addedCount ?? 0} ခု`
+        );
+      } else {
+        alert(data.message || "GitHub Sync မအောင်မြင်ပါ။");
+      }
     } catch {
       alert("GitHub Sync လုပ်ဆောင်ရာတွင် အခက်အခဲရှိနေပါသည်။");
     } finally {
@@ -431,11 +512,16 @@ export default function AdminPanel({
         sourceChannelUsername: sourceChannelInput.trim(),
         scrapeIntervalHours: Number(scrapeIntervalHours) || 6,
       });
-      const res = await fetch("/api/cron/scrape?force=true");
+      const res = await fetch("/api/cron/scrape?force=true&source=channel");
       const data = await res.json();
+      if (data.lastScrapeAt) setLocalLastScrapeAt(data.lastScrapeAt);
       if (data.success) {
         alert(
-          `🤖 Channel စစ်ဆေးပြီးပါပြီ!\n• စစ်ဆေးပြီး: ${data.scannedPosts ?? data.scanned ?? 0} ခု\n• Server အသစ်ထည့်ပြီး: ${data.addedCount ?? data.addedWorking ?? 0} ခု`
+          `🤖 Channel စစ်ဆေးပြီးပါပြီ!\n• စစ်ဆေးပြီး: ${
+            data.scannedPosts ?? 0
+          } ခု\n• Server အသစ်ထည့်ပြီး: ${data.addedCount ?? 0} ခု\n• အဟောင်း Batch ဖျက်ပြီး: ${
+            data.deletedOldBatchServers ?? 0
+          } ခု`
         );
       } else {
         alert(data.message || "Channel စစ်ဆေးမှု မအောင်မြင်ပါ။");
@@ -459,7 +545,9 @@ export default function AdminPanel({
     setEditName(u.name);
     setEditIsPremium(u.isPremium);
     setEditIsActive(u.isActive);
-    setEditExpireTimestamp(typeof u.expireAt === "number" && !isNaN(u.expireAt) ? u.expireAt : Date.now());
+    setEditExpireTimestamp(
+      typeof u.expireAt === "number" && !isNaN(u.expireAt) ? u.expireAt : Date.now()
+    );
   };
 
   const handleQuickAddDays = (daysToAdd: number) => {
@@ -484,7 +572,10 @@ export default function AdminPanel({
   const handleCleanupInactiveUsers = async (inactiveDays: number) => {
     const cutoff = Date.now() - inactiveDays * 86400000;
     const stale = allUsers.filter(
-      (u) => !adminIds.includes(u.tgId) && (u.lastActiveAt || u.expireAt || 0) < cutoff && (u.expireAt || 0) < cutoff
+      (u) =>
+        !adminIds.includes(u.tgId) &&
+        (u.lastActiveAt || u.expireAt || 0) < cutoff &&
+        (u.expireAt || 0) < cutoff
     );
     if (stale.length === 0) return alert(`${inactiveDays} ရက်ကျော် မသုံးသူ မရှိပါ။`);
     if (!confirm(`User (${stale.length}) ဦးကို ဖျက်ပစ်မည်မှာ သေချာပါသလား?`)) return;
@@ -497,6 +588,36 @@ export default function AdminPanel({
     }
   };
 
+  // Dynamic Filter Categories with Counts
+  const countryNames = Array.from(new Set(servers.map((s) => s.country)));
+  const serverCategoryTabs = [
+    { id: "all", label: `ALL (${servers.length})` },
+    {
+      id: "outline",
+      label: `OUTLINE (${servers.filter((s) => s.category === "outline").length})`,
+    },
+    {
+      id: "v2ray",
+      label: `V2RAY (${servers.filter((s) => s.category === "v2ray").length})`,
+    },
+    {
+      id: "trial",
+      label: `TRIAL (${servers.filter((s) => s.tier === "trial").length})`,
+    },
+    {
+      id: "premium",
+      label: `VIP (${servers.filter((s) => s.tier === "premium").length})`,
+    },
+    {
+      id: "bot",
+      label: `🤖 BOT (${servers.filter((s) => s.addedBy === "bot").length})`,
+    },
+    ...countryNames.map((c) => ({
+      id: c,
+      label: `${c} (${servers.filter((s) => s.country === c).length})`,
+    })),
+  ];
+
   const adminFilteredServers = servers.filter((s) => {
     if (adminServerSearch.trim()) {
       const q = adminServerSearch.toLowerCase();
@@ -504,8 +625,10 @@ export default function AdminPanel({
     }
     if (adminServerFilter === "all") return true;
     if (adminServerFilter === "bot") return s.addedBy === "bot";
-    if (adminServerFilter === "premium" || adminServerFilter === "trial") return s.tier === adminServerFilter;
-    if (adminServerFilter === "outline" || adminServerFilter === "v2ray") return s.category === adminServerFilter;
+    if (adminServerFilter === "premium" || adminServerFilter === "trial")
+      return s.tier === adminServerFilter;
+    if (adminServerFilter === "outline" || adminServerFilter === "v2ray")
+      return s.category === adminServerFilter;
     return s.country === adminServerFilter;
   });
 
@@ -514,7 +637,8 @@ export default function AdminPanel({
   const onlineCount = allUsers.filter((u) => formatLastSeen(u.lastActiveAt).online).length;
 
   const filteredAdminUsers = allUsers.filter((u) => {
-    const match = u.name.toLowerCase().includes(userSearch.toLowerCase()) || u.tgId.includes(userSearch);
+    const match =
+      u.name.toLowerCase().includes(userSearch.toLowerCase()) || u.tgId.includes(userSearch);
     if (!match) return false;
     if (adminUserCategory === "vip") return u.isPremium;
     if (adminUserCategory === "trial") return !u.isPremium;
@@ -524,18 +648,29 @@ export default function AdminPanel({
 
   return (
     <div className="px-5 mt-4 space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <h2 className="text-lg font-bold text-cyan-400">Admin Control Panel</h2>
-        <span className="text-[11px] bg-[#151e32] border border-slate-800 px-2.5 py-1 rounded-full text-slate-300">
-          {servers.length} Servers • {allUsers.length} Users
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] bg-[#151e32] border border-slate-800 px-2.5 py-1 rounded-full text-slate-300">
+            {servers.length} Servers • {allUsers.length} Users
+          </span>
+          {onLogout && (
+            <button
+              onClick={onLogout}
+              className="px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/40 text-rose-400 text-[11px] font-bold flex items-center gap-1"
+            >
+              <LogOut className="w-3 h-3" />
+              <span>Logout</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Navigation Tabs */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {[
-          { id: "servers", label: "Servers" },
-          { id: "users", label: "Users" },
+          { id: "servers", label: `Servers (${servers.length})` },
+          { id: "users", label: `Users (${allUsers.length})` },
           { id: "packages", label: "Packages" },
           { id: "broadcast", label: "Bot Msg" },
           { id: "settings", label: "GitHub, Channel & Links" },
@@ -544,7 +679,9 @@ export default function AdminPanel({
             key={item.id}
             onClick={() => setAdminSection(item.id as any)}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 ${
-              adminSection === item.id ? "bg-[#2aa8ff] text-slate-950" : "bg-[#151e32] text-slate-400 border border-slate-800"
+              adminSection === item.id
+                ? "bg-[#2aa8ff] text-slate-950"
+                : "bg-[#151e32] text-slate-400 border border-slate-800"
             }`}
           >
             {item.label}
@@ -581,7 +718,11 @@ export default function AdminPanel({
               onClick={handleCleanupDeadServers}
               className="py-2 px-2.5 rounded-xl bg-[#151e32] border border-amber-500/30 text-amber-300 font-semibold text-[11px] flex items-center justify-center gap-1.5"
             >
-              {cleaningDeadServers ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+              {cleaningDeadServers ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Activity className="w-3.5 h-3.5" />
+              )}
               <span>{cleaningDeadServers ? "စစ်နေသည်..." : "🧹 Dead Server ဖျက်မည်"}</span>
             </button>
             <button
@@ -607,15 +748,17 @@ export default function AdminPanel({
               />
             </div>
             <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-              {["all", "outline", "v2ray", "trial", "premium", "bot", ...Array.from(new Set(servers.map((s) => s.country)))].map((f) => (
+              {serverCategoryTabs.map((tab) => (
                 <button
-                  key={f}
-                  onClick={() => setAdminServerFilter(f)}
+                  key={tab.id}
+                  onClick={() => setAdminServerFilter(tab.id)}
                   className={`px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 uppercase ${
-                    adminServerFilter === f ? "bg-[#2aa8ff] text-slate-950" : "bg-[#0b1120] text-slate-400"
+                    adminServerFilter === tab.id
+                      ? "bg-[#2aa8ff] text-slate-950"
+                      : "bg-[#0b1120] text-slate-400"
                   }`}
                 >
-                  {f === "bot" ? "🤖 Bot" : f === "premium" ? "VIP" : f}
+                  {tab.label}
                 </button>
               ))}
             </div>
@@ -623,19 +766,27 @@ export default function AdminPanel({
 
           <div className="space-y-2">
             {adminFilteredServers.map((srv) => (
-              <div key={srv.id} className="bg-[#151e32] p-3 rounded-2xl border border-slate-800 flex items-center justify-between gap-2">
+              <div
+                key={srv.id}
+                className="bg-[#151e32] p-3 rounded-2xl border border-slate-800 flex items-center justify-between gap-2"
+              >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-sm font-bold text-white truncate">
                       {srv.flag} {srv.name}
                     </span>
-                    <span
-                      className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase ${
-                        srv.tier === "premium" ? "bg-amber-500/20 text-amber-300" : "bg-cyan-500/20 text-cyan-300"
+                    <button
+                      type="button"
+                      onClick={() => handleQuickToggleTier(srv)}
+                      title="နှိပ်ပြီး VIP / TRIAL ပြောင်းရန်"
+                      className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase cursor-pointer ${
+                        srv.tier === "premium"
+                          ? "bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                          : "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
                       }`}
                     >
-                      {srv.tier === "premium" ? "VIP" : "TRIAL"}
-                    </span>
+                      {srv.tier === "premium" ? "VIP ⇄" : "TRIAL ⇄"}
+                    </button>
                     <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 uppercase font-semibold">
                       {srv.category}
                     </span>
@@ -643,7 +794,7 @@ export default function AdminPanel({
                     {srv.addedBy === "bot" && (
                       <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 font-bold">
                         <Bot className="w-2.5 h-2.5" />
-                        AUTO
+                        BOT
                       </span>
                     )}
                   </div>
@@ -657,7 +808,10 @@ export default function AdminPanel({
                     <Edit3 className="w-4 h-4" />
                   </button>
                   <button
-                    onClick={() => confirm(`"${srv.name}" ကို ဖျက်မည်လား?`) && deleteDoc(doc(db, "servers", srv.id))}
+                    onClick={() =>
+                      confirm(`"${srv.name}" ကို ဖျက်မည်လား?`) &&
+                      deleteDoc(doc(db, "servers", srv.id))
+                    }
                     className="p-2 rounded-xl bg-slate-800/80 text-rose-400 hover:bg-rose-500 hover:text-white transition"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -697,10 +851,26 @@ export default function AdminPanel({
           <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
             <div className="grid grid-cols-4 gap-1 bg-[#0b1120] p-1 rounded-xl border border-slate-800">
               {[
-                { id: "all", label: `All (${allUsers.length})`, activeCls: "bg-cyan-500 text-slate-950" },
-                { id: "online", label: `Online (${onlineCount})`, activeCls: "bg-emerald-400 text-slate-950" },
-                { id: "vip", label: `VIP (${vipCount})`, activeCls: "bg-amber-400 text-slate-950" },
-                { id: "trial", label: `Trial (${trialCount})`, activeCls: "bg-sky-400 text-slate-950" },
+                {
+                  id: "all",
+                  label: `All (${allUsers.length})`,
+                  activeCls: "bg-cyan-500 text-slate-950",
+                },
+                {
+                  id: "online",
+                  label: `Online (${onlineCount})`,
+                  activeCls: "bg-emerald-400 text-slate-950",
+                },
+                {
+                  id: "vip",
+                  label: `VIP (${vipCount})`,
+                  activeCls: "bg-amber-400 text-slate-950",
+                },
+                {
+                  id: "trial",
+                  label: `Trial (${trialCount})`,
+                  activeCls: "bg-sky-400 text-slate-950",
+                },
               ].map((tab) => (
                 <button
                   key={tab.id}
@@ -730,21 +900,32 @@ export default function AdminPanel({
                 const uExpired = (u.expireAt || 0) < Date.now() || !u.isActive;
                 const status = formatLastSeen(u.lastActiveAt);
                 return (
-                  <div key={u.tgId} className="bg-[#0b1120] p-3 rounded-xl border border-slate-800 flex items-center justify-between">
+                  <div
+                    key={u.tgId}
+                    className="bg-[#0b1120] p-3 rounded-xl border border-slate-800 flex items-center justify-between"
+                  >
                     <div>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-bold">{u.name}</span>
                         <span
                           className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
-                            status.online ? "bg-emerald-500/20 text-emerald-400" : "bg-slate-800 text-slate-400"
+                            status.online
+                              ? "bg-emerald-500/20 text-emerald-400"
+                              : "bg-slate-800 text-slate-400"
                           }`}
                         >
-                          <span className={`w-1.5 h-1.5 rounded-full ${status.online ? "bg-emerald-400" : "bg-slate-500"}`} />
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              status.online ? "bg-emerald-400" : "bg-slate-500"
+                            }`}
+                          />
                           {status.label}
                         </span>
                         <span
                           className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
-                            u.isPremium ? "bg-amber-500/20 text-amber-400" : "bg-sky-500/20 text-sky-400"
+                            u.isPremium
+                              ? "bg-amber-500/20 text-amber-400"
+                              : "bg-sky-500/20 text-sky-400"
                           }`}
                         >
                           {u.isPremium ? "VIP" : "TRIAL"}
@@ -752,10 +933,14 @@ export default function AdminPanel({
                       </div>
                       <p className="text-[10px] text-slate-400 mt-1">ID: {u.tgId}</p>
                       <p className={`text-[10px] ${uExpired ? "text-rose-400" : "text-emerald-400"}`}>
-                        Exp: {new Date(u.expireAt || Date.now()).toLocaleDateString("en-GB")} {uExpired && "(Expired)"}
+                        Exp: {new Date(u.expireAt || Date.now()).toLocaleDateString("en-GB")}{" "}
+                        {uExpired && "(Expired)"}
                       </p>
                     </div>
-                    <button onClick={() => openEditUserModal(u)} className="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-400 text-xs font-bold">
+                    <button
+                      onClick={() => openEditUserModal(u)}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-400 text-xs font-bold"
+                    >
                       Edit
                     </button>
                   </div>
@@ -769,8 +954,13 @@ export default function AdminPanel({
       {/* 3. PACKAGES */}
       {adminSection === "packages" && (
         <div className="space-y-4">
-          <form onSubmit={handleSavePackage} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
-            <h3 className="font-bold text-sm">{editingPkg ? "Package ပြင်ဆင်ရန်" : "Package အသစ်ထည့်ရန်"}</h3>
+          <form
+            onSubmit={handleSavePackage}
+            className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3"
+          >
+            <h3 className="font-bold text-sm">
+              {editingPkg ? "Package ပြင်ဆင်ရန်" : "Package အသစ်ထည့်ရန်"}
+            </h3>
             <input
               type="text"
               value={pkgName}
@@ -797,13 +987,19 @@ export default function AdminPanel({
                 required
               />
             </div>
-            <button type="submit" className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs">
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
+            >
               Save Package
             </button>
           </form>
           <div className="space-y-2">
             {packages.map((p) => (
-              <div key={p.id} className="bg-[#151e32] p-3 rounded-xl border border-slate-800 flex items-center justify-between">
+              <div
+                key={p.id}
+                className="bg-[#151e32] p-3 rounded-xl border border-slate-800 flex items-center justify-between"
+              >
                 <div>
                   <p className="text-xs font-bold">{p.name}</p>
                   <p className="text-[11px] text-cyan-400">
@@ -822,7 +1018,10 @@ export default function AdminPanel({
                   >
                     <Edit3 className="w-4 h-4" />
                   </button>
-                  <button onClick={() => deleteDoc(doc(db, "packages", p.id))} className="p-2 text-rose-400">
+                  <button
+                    onClick={() => deleteDoc(doc(db, "packages", p.id))}
+                    className="p-2 text-rose-400"
+                  >
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
@@ -832,18 +1031,21 @@ export default function AdminPanel({
         </div>
       )}
 
-      {/* 4. BOT MESSAGE */}
+      {/* 4. BOT MESSAGE (With Photo Upload / URL Support) */}
       {adminSection === "broadcast" && (
-        <form onSubmit={handleSendBroadcast} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+        <form
+          onSubmit={handleSendBroadcast}
+          className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3"
+        >
           <h3 className="font-bold text-sm flex items-center gap-2">
             <Send className="w-4 h-4 text-cyan-400" />
-            <span>Bot မှ User များထံ Message & Mini App Button ပို့ရန်</span>
+            <span>Bot မှ User များထံ Message & ပုံ ပို့ရန်</span>
           </h3>
           <input
             type="text"
             value={msgTarget}
             onChange={(e) => setMsgTarget(e.target.value)}
-            placeholder="ALL သို့မဟုတ် User ID"
+            placeholder="ALL သို့မဟုတ် User ID (ဥပမာ 8856358014)"
             className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
             required
           />
@@ -853,8 +1055,50 @@ export default function AdminPanel({
             onChange={(e) => setMsgBody(e.target.value)}
             placeholder="ပေးပို့လိုသော စာသား ရေးပါ..."
             className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
-            required
           />
+
+          {/* Photo Upload / URL */}
+          <div className="bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
+                <span>ပုံထည့်ပို့ရန် (Optional)</span>
+              </span>
+              <label className="px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 text-[11px] font-bold cursor-pointer">
+                <span>📁 ပုံရွေးမည်</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleSelectBroadcastImage}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            <input
+              type="text"
+              value={msgImageUrl.startsWith("data:") ? "Uploaded Image Attached" : msgImageUrl}
+              onChange={(e) => setMsgImageUrl(e.target.value)}
+              placeholder="သို့မဟုတ် Image URL (https://...) ထည့်ပါ"
+              className="w-full bg-[#151e32] border border-slate-800 rounded-lg p-2 text-[11px] text-white"
+            />
+            {msgImageUrl && (
+              <div className="relative inline-block">
+                <img
+                  src={msgImageUrl}
+                  alt="Preview"
+                  className="max-h-28 rounded-lg border border-slate-700"
+                />
+                <button
+                  type="button"
+                  onClick={() => setMsgImageUrl("")}
+                  className="absolute -top-2 -right-2 bg-rose-500 text-white rounded-full p-1"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-2 gap-2">
             <input
               type="text"
@@ -871,21 +1115,28 @@ export default function AdminPanel({
               className="bg-[#0b1120] border border-slate-700 rounded-xl p-2 text-xs text-white"
             />
           </div>
-          <button type="submit" disabled={sendingMsg} className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs">
+          <button
+            type="submit"
+            disabled={sendingMsg}
+            className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
+          >
             {sendingMsg ? "ပေးပို့နေပါသည်..." : "Message ပေးပို့မည်"}
           </button>
         </form>
       )}
 
-      {/* 5. SETTINGS (GitHub Link + Channel Auto-Grab + Force-Join + Admin IDs) */}
+      {/* 5. SETTINGS */}
       {adminSection === "settings" && (
         <div className="space-y-4">
-          {/* GitHub Repository Link Box */}
-          <form onSubmit={handleSaveGithubRepo} className="bg-[#151e32] p-4 rounded-2xl border border-emerald-500/30 space-y-3">
+          {/* GitHub Subscription URL Box */}
+          <form
+            onSubmit={handleSaveGithubRepo}
+            className="bg-[#151e32] p-4 rounded-2xl border border-emerald-500/30 space-y-3"
+          >
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-sm text-emerald-300 flex items-center gap-2">
                 <GitBranch className="w-4 h-4" />
-                <span>GitHub Repository Link ချိတ်ဆက်ရန်</span>
+                <span>GitHub Subscription URL မှ Server ထည့်ရန်</span>
               </h3>
               {githubRepoInput && (
                 <a
@@ -900,12 +1151,14 @@ export default function AdminPanel({
               )}
             </div>
             <div>
-              <label className="text-xs text-slate-400 block mb-1">GitHub Repository / Raw Subscription URL</label>
+              <label className="text-xs text-slate-400 block mb-1">
+                GitHub Raw / Subscription URL
+              </label>
               <input
                 type="url"
                 value={githubRepoInput}
                 onChange={(e) => setGithubRepoInput(e.target.value)}
-                placeholder="https://github.com/username/repo"
+                placeholder="https://raw.githubusercontent.com/user/repo/main/sub.txt"
                 className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white font-mono"
               />
             </div>
@@ -913,29 +1166,34 @@ export default function AdminPanel({
               <button
                 type="submit"
                 disabled={savingGithubRepo}
-                className="flex-1 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs"
+                className="flex-1 py-2.5 rounded-xl bg-slate-800 border border-emerald-500/40 text-emerald-300 font-bold text-xs"
               >
-                {savingGithubRepo ? "Saving..." : "Save GitHub Link"}
+                {savingGithubRepo ? "Saving..." : "Save URL"}
               </button>
               <button
                 type="button"
                 disabled={syncingGithubNow}
                 onClick={handleSyncGithubNow}
-                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/40 text-emerald-300 font-bold text-xs shrink-0"
+                className="flex-1 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs"
               >
-                {syncingGithubNow ? "Syncing..." : "Sync Now"}
+                {syncingGithubNow ? "ထည့်နေသည်..." : "📥 GitHub မှ Server ထည့်မည်"}
               </button>
             </div>
           </form>
 
-          {/* Channel မှ Server Auto-Grab Settings */}
-          <form onSubmit={handleSaveScraperSettings} className="bg-[#151e32] p-4 rounded-2xl border border-purple-500/30 space-y-3">
+          {/* Channel Auto-Grab Settings */}
+          <form
+            onSubmit={handleSaveScraperSettings}
+            className="bg-[#151e32] p-4 rounded-2xl border border-purple-500/30 space-y-3"
+          >
             <h3 className="font-bold text-sm text-purple-300 flex items-center gap-2">
               <Bot className="w-4 h-4" />
               <span>Channel မှ Server Auto-Grab (နာရီခြား Edit လုပ်ရန်)</span>
             </h3>
             <div>
-              <label className="text-xs text-slate-400 block mb-1">Server ယူမည့် Public Channel Link / Username</label>
+              <label className="text-xs text-slate-400 block mb-1">
+                Server ယူမည့် Public Channel Link / Username
+              </label>
               <input
                 type="text"
                 value={sourceChannelInput}
@@ -963,11 +1221,21 @@ export default function AdminPanel({
                 <option value={24}>၂၄ နာရီခြား တစ်ခါ (တစ်ရက် ၁ ကြိမ်)</option>
               </select>
             </div>
-            {lastScrapeAt > 0 && (
-              <p className="text-[10px] text-slate-400">
-                နောက်ဆုံး စစ်ဆေးခဲ့သည့်အချိန်: {new Date(lastScrapeAt).toLocaleString()}
-              </p>
-            )}
+            <div className="bg-[#0b1120] border border-slate-800 rounded-xl px-3 py-2 text-[11px] text-cyan-300">
+              🕒 နောက်ဆုံး Bot Server ထည့်ပြီး စစ်ဆေးခဲ့သည့်အချိန်:{" "}
+              <span className="font-bold text-white">
+                {effectiveLastScrape > 0
+                  ? new Date(effectiveLastScrape).toLocaleString("en-GB", {
+                      day: "2-digit",
+                      month: "short",
+                      year: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      hour12: true,
+                    })
+                  : "မစစ်ဆေးရသေးပါ"}
+              </span>
+            </div>
             <div className="flex gap-2">
               <button
                 type="submit"
@@ -1011,7 +1279,10 @@ export default function AdminPanel({
           </div>
 
           {/* Force-Join Channel & Admin Username */}
-          <form onSubmit={handleSaveGlobalSettings} className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+          <form
+            onSubmit={handleSaveGlobalSettings}
+            className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3"
+          >
             <h3 className="font-bold text-sm flex items-center gap-2">
               <LinkIcon className="w-4 h-4 text-cyan-400" />
               <span>Force-Join Channel Link & Admin Username</span>
@@ -1032,7 +1303,10 @@ export default function AdminPanel({
               className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
               required
             />
-            <button type="submit" className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs">
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs"
+            >
               Save Settings
             </button>
           </form>
@@ -1054,7 +1328,9 @@ export default function AdminPanel({
               <button
                 onClick={async () => {
                   if (!newAdminIdInput.trim()) return;
-                  await updateDoc(doc(db, "settings", "global"), { adminIds: arrayUnion(newAdminIdInput.trim()) });
+                  await updateDoc(doc(db, "settings", "global"), {
+                    adminIds: arrayUnion(newAdminIdInput.trim()),
+                  });
                   setNewAdminIdInput("");
                   alert("Admin အသစ် ထည့်သွင်းပြီးပါပြီ!");
                 }}
@@ -1065,13 +1341,20 @@ export default function AdminPanel({
             </div>
             <div className="space-y-2 pt-2">
               {adminIds.map((id) => (
-                <div key={id} className="flex items-center justify-between bg-[#0b1120] p-2.5 rounded-xl border border-slate-800">
+                <div
+                  key={id}
+                  className="flex items-center justify-between bg-[#0b1120] p-2.5 rounded-xl border border-slate-800"
+                >
                   <span className="text-xs font-mono">
                     ID: {id} {id === superAdminId && "(Owner)"}
                   </span>
                   {id !== superAdminId && (
                     <button
-                      onClick={() => updateDoc(doc(db, "settings", "global"), { adminIds: arrayRemove(id) })}
+                      onClick={() =>
+                        updateDoc(doc(db, "settings", "global"), {
+                          adminIds: arrayRemove(id),
+                        })
+                      }
                       className="text-rose-400 text-xs"
                     >
                       Remove
@@ -1096,7 +1379,10 @@ export default function AdminPanel({
                   ? "➕ Server အသစ်ထည့်ရန်"
                   : "📦 Bulk Server ထည့်ရန်"}
               </h3>
-              <button onClick={closeServerModal} className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white">
+              <button
+                onClick={closeServerModal}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1107,7 +1393,9 @@ export default function AdminPanel({
                   type="button"
                   onClick={() => setServerAddMode("single")}
                   className={`py-1.5 rounded-lg text-xs font-bold ${
-                    serverAddMode === "single" ? "bg-[#2aa8ff] text-slate-950" : "text-slate-400"
+                    serverAddMode === "single"
+                      ? "bg-[#2aa8ff] text-slate-950"
+                      : "text-slate-400"
                   }`}
                 >
                   တစ်ခုချင်း
@@ -1199,14 +1487,20 @@ export default function AdminPanel({
                   required
                 />
                 <div className="flex gap-2 pt-1">
-                  <button type="button" onClick={closeServerModal} className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={closeServerModal}
+                    className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold"
+                  >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={Boolean(existingDuplicateServer)}
                     className={`flex-1 py-2.5 rounded-xl font-bold text-xs ${
-                      existingDuplicateServer ? "bg-slate-700 text-slate-400" : "bg-[#2aa8ff] text-slate-950"
+                      existingDuplicateServer
+                        ? "bg-slate-700 text-slate-400"
+                        : "bg-[#2aa8ff] text-slate-950"
                     }`}
                   >
                     {editingServer ? "Save Changes" : "Add Server"}
@@ -1232,10 +1526,18 @@ export default function AdminPanel({
                   <option value="trial">Trial Server (Free)</option>
                 </select>
                 <div className="flex gap-2 pt-1">
-                  <button type="button" onClick={closeServerModal} className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={closeServerModal}
+                    className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold"
+                  >
                     Cancel
                   </button>
-                  <button type="submit" disabled={bulkAdding} className="flex-1 py-2.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs">
+                  <button
+                    type="submit"
+                    disabled={bulkAdding}
+                    className="flex-1 py-2.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs"
+                  >
                     {bulkAdding ? "ထည့်နေသည်..." : "Auto ခွဲထည့်မည်"}
                   </button>
                 </div>
@@ -1260,7 +1562,11 @@ export default function AdminPanel({
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-xs text-slate-400">Expire Date</label>
                 <span className="text-xs font-bold text-cyan-400">
-                  {new Date(editExpireTimestamp).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
+                  {new Date(editExpireTimestamp).toLocaleDateString("en-GB", {
+                    day: "numeric",
+                    month: "short",
+                    year: "numeric",
+                  })}
                 </span>
               </div>
               <input
@@ -1291,19 +1597,33 @@ export default function AdminPanel({
             </div>
             <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800">
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" checked={editIsPremium} onChange={(e) => setEditIsPremium(e.target.checked)} />
+                <input
+                  type="checkbox"
+                  checked={editIsPremium}
+                  onChange={(e) => setEditIsPremium(e.target.checked)}
+                />
                 <span className="font-semibold text-amber-400">VIP Member</span>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" checked={editIsActive} onChange={(e) => setEditIsActive(e.target.checked)} />
+                <input
+                  type="checkbox"
+                  checked={editIsActive}
+                  onChange={(e) => setEditIsActive(e.target.checked)}
+                />
                 <span className="font-semibold text-emerald-400">Account Active</span>
               </label>
             </div>
             <div className="flex gap-2 pt-1">
-              <button onClick={() => setEditingUser(null)} className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold">
+              <button
+                onClick={() => setEditingUser(null)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-800 text-xs font-bold"
+              >
                 Cancel
               </button>
-              <button onClick={handleSaveUserEdit} className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold">
+              <button
+                onClick={handleSaveUserEdit}
+                className="flex-1 py-2.5 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold"
+              >
                 Save Changes
               </button>
             </div>
