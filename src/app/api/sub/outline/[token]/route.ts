@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
-import { checkKeysBatchRealDelay } from "@/lib/serverGeoHealth";
 
 function parseShadowsocksForOutlineJson(ssUri: string) {
   try {
@@ -9,7 +8,7 @@ function parseShadowsocksForOutlineJson(ssUri: string) {
     const atIdx = withoutProto.lastIndexOf("@");
     if (atIdx === -1) return null;
 
-    const userInfoRaw = withoutProto.slice(0, atIdx);
+    const userInfoRaw = decodeURIComponent(withoutProto.slice(0, atIdx));
     const hostPortRaw = withoutProto.slice(atIdx + 1).split("?")[0].split("/")[0];
     const colonIdx = hostPortRaw.lastIndexOf(":");
     if (colonIdx === -1) return null;
@@ -19,21 +18,23 @@ function parseShadowsocksForOutlineJson(ssUri: string) {
 
     let decodedUser = userInfoRaw;
     if (!userInfoRaw.includes(":")) {
-      decodedUser = Buffer.from(userInfoRaw, "base64").toString("utf-8");
+      // Base64 URL-safe char များကို standard Base64 ပြန်ပြောင်းခြင်း
+      const normalized = userInfoRaw.replace(/-/g, "+").replace(/_/g, "/");
+      decodedUser = Buffer.from(normalized, "base64").toString("utf-8");
     }
     const methodSep = decodedUser.indexOf(":");
     if (methodSep === -1) return null;
 
-    const method = decodedUser.slice(0, methodSep);
-    const password = decodedUser.slice(methodSep + 1);
+    const method = decodedUser.slice(0, methodSep).trim();
+    const password = decodedUser.slice(methodSep + 1).trim();
 
-    // Outline ssconf:// strictly allows ONLY: server, server_port, password, method, prefix
+    if (!server || !server_port || !method || !password) return null;
+
     return {
       server,
       server_port,
       password,
       method,
-      prefix: "",
     };
   } catch {
     return null;
@@ -70,11 +71,9 @@ export async function GET(
       );
     }
 
-    const userDoc = userSnap.docs[0];
-    const user = userDoc.data();
+    const user = userSnap.docs[0].data();
     const isExpired = (Number(user.expireAt) || 0) < Date.now() || !user.isActive;
 
-    // 1. Expired Error Message for Outline Client (Outline displays error.message directly)
     if (isExpired) {
       return NextResponse.json(
         {
@@ -86,7 +85,6 @@ export async function GET(
       );
     }
 
-    // 2. Fetch Outline Servers allowed for this user
     const srvSnap = await adminDb
       .collection("servers")
       .where("category", "==", "outline")
@@ -103,50 +101,9 @@ export async function GET(
       );
     }
 
-    let chosen =
+    const chosen =
       allowedServers.find((s) => s.id === user.selectedOutlineServerId) ||
       allowedServers[0];
-
-    // 3. Auto-Switch & Delete Dead Server if enabled (default: true)
-    const autoSwitchEnabled = user.autoSwitch !== false;
-    if (autoSwitchEnabled && chosen) {
-      const [firstCheck] = await checkKeysBatchRealDelay([chosen.key]);
-      if (!firstCheck || !firstCheck.alive) {
-        const failedCountry = chosen.country;
-        const failedId = chosen.id;
-
-        await adminDb.collection("servers").doc(failedId).delete().catch(() => {});
-
-        const remaining = allowedServers.filter((s) => s.id !== failedId);
-        const sameCountry = remaining.filter((s) => s.country === failedCountry);
-        const otherCountry = remaining.filter((s) => s.country !== failedCountry);
-        const orderedCandidates = [...sameCountry, ...otherCountry];
-
-        if (orderedCandidates.length > 0) {
-          const checks = await checkKeysBatchRealDelay(
-            orderedCandidates.map((c) => c.key)
-          );
-          let replacement = null;
-          for (let i = 0; i < orderedCandidates.length; i++) {
-            if (checks[i]?.alive) {
-              replacement = orderedCandidates[i];
-              break;
-            } else {
-              await adminDb
-                .collection("servers")
-                .doc(orderedCandidates[i].id)
-                .delete()
-                .catch(() => {});
-            }
-          }
-
-          if (replacement) {
-            chosen = replacement;
-            await userDoc.ref.update({ selectedOutlineServerId: replacement.id });
-          }
-        }
-      }
-    }
 
     const outlineConfig = parseShadowsocksForOutlineJson(chosen.key);
 
