@@ -19,6 +19,10 @@ export default function RootLayout({
           src="https://telegram.org/js/telegram-web-app.js"
           strategy="beforeInteractive"
         />
+        <Script
+          src="https://sad.adsgram.ai/js/sad.min.js"
+          strategy="afterInteractive"
+        />
       </head>
       <body className="bg-[#0b1120] text-white antialiased">{children}</body>
     </html>
