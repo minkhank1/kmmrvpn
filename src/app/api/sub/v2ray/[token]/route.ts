@@ -135,7 +135,7 @@ const headers = {
   "Profile-Title": `base64:${Buffer.from("K-MMR VPN").toString("base64")}`,
   // နာရီဘယ်လောက်ခြားတစ်ခါ auto-update လုပ်မလဲ (Optional)
   "Profile-Update-Interval": "12",
-};
+}
 
   }
 }
