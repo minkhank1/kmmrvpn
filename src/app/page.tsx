@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { db } from "@/lib/firebase";
 import {
   collection,
@@ -31,6 +31,8 @@ import {
   Lock,
   CheckCircle2,
   Zap,
+  PlayCircle,
+  Gift,
 } from "lucide-react";
 import AdminPanel, {
   ServerItem,
@@ -39,12 +41,74 @@ import AdminPanel, {
 } from "@/components/AdminPanel";
 
 const SUPER_ADMIN_ID = process.env.NEXT_PUBLIC_ADMIN_TG_ID || "8856358014";
+const ADSGRAM_BLOCK_ID = "66141";
+const DIRECT_AD_LINK = "https://araplhn.org/4/2df26d9ad4770b2420242e887a66424c";
+const VIP_TEMP_UNLOCK_MS = 15 * 60 * 1000; // 15 minutes cooldown / temp unlock
 
 function generateRandomToken() {
   const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
   let res = "kmmr_";
   for (let i = 0; i < 14; i++) res += chars.charAt(Math.floor(Math.random() * chars.length));
   return res;
+}
+
+// 320x50 Banner Component (Only shown to Trial Users in Servers Tab)
+function AdBanner320x50() {
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    el.innerHTML = "";
+
+    const iframe = document.createElement("iframe");
+    iframe.width = "320";
+    iframe.height = "50";
+    iframe.style.border = "0";
+    iframe.style.overflow = "hidden";
+    iframe.scrolling = "no";
+    el.appendChild(iframe);
+
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (doc) {
+      doc.open();
+      doc.write(`
+        <!DOCTYPE html>
+        <html>
+          <body style="margin:0;padding:0;display:flex;justify-content:center;align-items:center;background:transparent;">
+            <script type="text/javascript">
+              atOptions = {
+                'key' : 'a02aac04e47f643f84e385f2d0a11ab1',
+                'format' : 'iframe',
+                'height' : 50,
+                'width' : 320,
+                'params' : {}
+              };
+            <\/script>
+            <script data-cfasync="false" src="https://bauval.org/22/a02aac04e47f643f84e385f2d0a11ab1"><\/script>
+          </body>
+        </html>
+      `);
+      doc.close();
+    }
+  }, []);
+
+  return (
+    <div className="flex flex-col items-center justify-center py-2">
+      <div
+        ref={containerRef}
+        className="w-[320px] h-[50px] rounded-lg overflow-hidden bg-slate-900/60 border border-slate-800/80 flex items-center justify-center"
+      />
+      <a
+        href={DIRECT_AD_LINK}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-[10px] text-slate-500 mt-1 hover:text-cyan-400 transition"
+      >
+        Sponsored Ad
+      </a>
+    </div>
+  );
 }
 
 export default function KMMRVPNApp() {
@@ -82,11 +146,19 @@ export default function KMMRVPNApp() {
   const [showResetKeyModal, setShowResetKeyModal] = useState(false);
   const [resettingKey, setResettingKey] = useState(false);
 
+  // Adsgram Reward States
+  const [watchingAd, setWatchingAd] = useState(false);
+  const [vipModalServer, setVipModalServer] = useState<ServerItem | null>(null);
+  const [lastAdUnlockAt, setLastAdUnlockAt] = useState<number>(0);
+
   const isAdmin = tgUser ? adminIds.includes(tgUser.id) : false;
 
   useEffect(() => {
     if (typeof window !== "undefined") {
       setDomain(window.location.host);
+      const savedUnlock = Number(localStorage.getItem("kmmr_vip_ad_unlock_at") || 0);
+      if (savedUnlock) setLastAdUnlockAt(savedUnlock);
+
       const tg = (window as any).Telegram?.WebApp;
       if (tg && tg.initData && tg.initData.length > 0 && tg.initDataUnsafe?.user) {
         tg.ready();
@@ -284,6 +356,30 @@ export default function KMMRVPNApp() {
     });
   }, [isAdmin]);
 
+  // Helper: Show Adsgram Rewarded Video (with Direct Link fallback)
+  const triggerAdsgramReward = async (): Promise<boolean> => {
+    setWatchingAd(true);
+    try {
+      const Adsgram = (window as any).Adsgram;
+      if (Adsgram && typeof Adsgram.init === "function") {
+        const AdController = Adsgram.init({ blockId: ADSGRAM_BLOCK_ID });
+        const result = await AdController.show();
+        return Boolean(result?.done);
+      } else {
+        // Fallback: Open direct link if Adsgram SDK is blocked/unavailable
+        const tg = (window as any).Telegram?.WebApp;
+        if (tg?.openLink) tg.openLink(DIRECT_AD_LINK);
+        else window.open(DIRECT_AD_LINK, "_blank");
+        return true;
+      }
+    } catch (err) {
+      console.warn("Adsgram error:", err);
+      return false;
+    } finally {
+      setWatchingAd(false);
+    }
+  };
+
   if (isTelegramEnv === null) {
     return (
       <div className="min-h-screen bg-[#0b1120] flex items-center justify-center text-cyan-400">
@@ -365,8 +461,20 @@ export default function KMMRVPNApp() {
     protocol === "outline"
       ? userProfile?.selectedOutlineServerId
       : userProfile?.selectedV2rayServerId;
+
+  // Check if Trial user currently has a 15-min VIP unlock active
+  const isVipTempUnlocked = Date.now() - lastAdUnlockAt < VIP_TEMP_UNLOCK_MS;
+  const unlockMinsLeft = Math.max(
+    0,
+    Math.ceil((VIP_TEMP_UNLOCK_MS - (Date.now() - lastAdUnlockAt)) / 60000)
+  );
+
+  // Daily +1 Day Free Extend cooldown check
+  const lastAdClaimAt = Number((userProfile as any)?.lastAdClaimAt || 0);
+  const canClaimDailyAd = Date.now() - lastAdClaimAt >= 24 * 60 * 60 * 1000;
+
   const availableUserServers = filteredServers.filter(
-    (s) => userProfile?.isPremium || s.tier === "trial"
+    (s) => userProfile?.isPremium || s.tier === "trial" || isVipTempUnlocked
   );
   const trialServers = filteredServers.filter((s) => s.tier === "trial");
   const currentServer =
@@ -401,6 +509,56 @@ export default function KMMRVPNApp() {
     }
   };
 
+  // Watch Ad to Extend Trial by +1 Day (once every 24h)
+  const handleExtendTrialWithAd = async () => {
+    if (!tgUser || !userProfile || watchingAd) return;
+    if (!canClaimDailyAd) {
+      return alert("⏳ ယနေ့အတွက် +1 ရက် တိုးပြီးပါပြီ။ မနက်ဖြန်မှ ပြန်လည်ကြိုးစားပါ။");
+    }
+    const ok = await triggerAdsgramReward();
+    if (!ok) {
+      return alert("ကြော်ငြာကြည့်ရှုမှု မပြီးဆုံးသေးပါ။ ကျေးဇူးပြု၍ အဆုံးထိ ကြည့်ရှုပေးပါ။");
+    }
+    const baseExpire = userProfile.expireAt > Date.now() ? userProfile.expireAt : Date.now();
+    await setDoc(
+      doc(db, "users", tgUser.id),
+      {
+        expireAt: baseExpire + 24 * 60 * 60 * 1000,
+        isActive: true,
+        lastAdClaimAt: Date.now(),
+      },
+      { merge: true }
+    );
+    alert("🎉 ဂုဏ်ယူပါတယ်! Free Trial သက်တမ်း +၁ ရက် တိုးပေးပြီးပါပြီ။");
+  };
+
+  // Watch Ad from VIP Server Modal to unlock for 15 minutes
+  const handleWatchAdForVipServer = async () => {
+    if (!tgUser || !vipModalServer || watchingAd) return;
+    const ok = await triggerAdsgramReward();
+    if (!ok) {
+      return alert("ကြော်ငြာကြည့်ရှုမှု မပြီးဆုံးသေးပါ။ ကျေးဇူးပြု၍ ထပ်မံကြိုးစားပါ။");
+    }
+    const now = Date.now();
+    setLastAdUnlockAt(now);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("kmmr_vip_ad_unlock_at", String(now));
+    }
+    const chosen = vipModalServer;
+    setVipModalServer(null);
+    await updateDoc(doc(db, "users", tgUser.id), {
+      [chosen.category === "outline" ? "selectedOutlineServerId" : "selectedV2rayServerId"]:
+        chosen.id,
+    });
+    setActiveTab("home");
+    alert(
+      `🎉 ${chosen.flag} ${chosen.name} (VIP) ကို ၁၅ မိနစ်စာ အခမဲ့ ဖွင့်လှစ်ပြီးပါပြီ!\n\n` +
+        (chosen.category === "outline"
+          ? "Outline App တွင် Disconnect နှိပ်ပြီး Connect ပြန်နှိပ်ပါ။"
+          : "V2Ray App တွင် Subscription Update နှိပ်ပြီး ပြန်ချိတ်ဆက်ပါ။")
+    );
+  };
+
   const handleToggleAutoSwitch = async () => {
     if (!tgUser || !userProfile) return;
     await updateDoc(doc(db, "users", tgUser.id), {
@@ -410,9 +568,8 @@ export default function KMMRVPNApp() {
 
   const handleSelectServer = async (server: ServerItem) => {
     if (!tgUser || !userProfile) return;
-    if (server.tier === "premium" && !userProfile.isPremium) {
-      alert("ဤ Server သည် VIP Member များအတွက်သာ ဖြစ်ပါသည်။");
-      setActiveTab("packages");
+    if (server.tier === "premium" && !userProfile.isPremium && !isVipTempUnlocked) {
+      setVipModalServer(server);
       return;
     }
     await updateDoc(doc(db, "users", tgUser.id), {
@@ -625,33 +782,58 @@ export default function KMMRVPNApp() {
             <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
               လက်ရှိ PACKAGE & သက်တမ်း
             </p>
-            <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="font-bold text-base">
-                  {isExpired
-                    ? "သက်တမ်းကုန်ဆုံးနေပါသည်"
-                    : userProfile?.isPremium
-                    ? "VIP Unlimited Plan"
-                    : "Free Trial Plan (3 Days)"}
-                </h3>
-                <p className="text-xs text-slate-400 mt-1">
-                  Exp:{" "}
-                  {userProfile
-                    ? new Date(userProfile.expireAt).toLocaleDateString("en-GB", {
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                      })
-                    : "..."}
-                </p>
+            <div className="bg-[#151e32] p-4 rounded-2xl border border-slate-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-base">
+                    {isExpired
+                      ? "သက်တမ်းကုန်ဆုံးနေပါသည်"
+                      : userProfile?.isPremium
+                      ? "VIP Unlimited Plan"
+                      : "Free Trial Plan (3 Days)"}
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Exp:{" "}
+                    {userProfile
+                      ? new Date(userProfile.expireAt).toLocaleDateString("en-GB", {
+                          day: "numeric",
+                          month: "short",
+                          year: "numeric",
+                        })
+                      : "..."}
+                  </p>
+                </div>
+                <span
+                  className={`px-3 py-1 rounded-full text-xs font-bold ${
+                    isExpired ? "bg-rose-500/20 text-rose-400" : "bg-cyan-500/15 text-cyan-400"
+                  }`}
+                >
+                  {isExpired ? "Expired" : `${daysLeft} ရက် ကျန်`}
+                </span>
               </div>
-              <span
-                className={`px-3 py-1 rounded-full text-xs font-bold ${
-                  isExpired ? "bg-rose-500/20 text-rose-400" : "bg-cyan-500/15 text-cyan-400"
-                }`}
-              >
-                {isExpired ? "Expired" : `${daysLeft} ရက် ကျန်`}
-              </span>
+
+              {/* Watch Ad to Extend Trial by +1 Day (Trial Users Only) */}
+              {!userProfile?.isPremium && (
+                <button
+                  type="button"
+                  disabled={watchingAd || !canClaimDailyAd}
+                  onClick={handleExtendTrialWithAd}
+                  className={`w-full py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition ${
+                    canClaimDailyAd
+                      ? "bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
+                      : "bg-slate-800/80 border border-slate-700 text-slate-500 cursor-not-allowed"
+                  }`}
+                >
+                  <Gift className="w-4 h-4" />
+                  <span>
+                    {watchingAd
+                      ? "ကြော်ငြာ ဖွင့်နေပါသည်..."
+                      : canClaimDailyAd
+                      ? "ကြော်ငြာကြည့်ပြီး +၁ ရက် အခမဲ့ တိုးမည်"
+                      : "ယနေ့အတွက် +၁ ရက် တိုးပြီးပါပြီ (၂၄ နာရီစောင့်ပါ)"}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -777,6 +959,14 @@ export default function KMMRVPNApp() {
             </div>
           </div>
 
+          {/* 15-min VIP Unlock Active Status Badge */}
+          {!userProfile?.isPremium && isVipTempUnlocked && (
+            <div className="bg-amber-500/15 border border-amber-500/40 px-3.5 py-2 rounded-xl text-xs text-amber-300 flex items-center justify-between">
+              <span className="font-semibold">🎉 VIP Server ခဏဖွင့်ထားသည်</span>
+              <span className="font-bold">{unlockMinsLeft} မိနစ် ကျန်</span>
+            </div>
+          )}
+
           {/* Auto-Switch On/Off Toggle Card */}
           <div className="bg-[#151e32] p-3.5 rounded-2xl border border-slate-800 flex items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
@@ -836,7 +1026,8 @@ export default function KMMRVPNApp() {
                     <div className="border-t border-slate-800/80 bg-[#0f172a] divide-y divide-slate-800/60">
                       {list.map((srv) => {
                         const active = srv.id === currentServer?.id;
-                        const locked = srv.tier === "premium" && !userProfile?.isPremium;
+                        const locked =
+                          srv.tier === "premium" && !userProfile?.isPremium && !isVipTempUnlocked;
                         return (
                           <button
                             key={srv.id}
@@ -870,7 +1061,7 @@ export default function KMMRVPNApp() {
                                   : "bg-slate-800 text-slate-300"
                               }`}
                             >
-                              {locked ? "🔒 VIP Only" : active ? "လက်ရှိ" : "ချိတ်ဆက်မည်"}
+                              {locked ? "🔒 VIP / Ad" : active ? "လက်ရှိ" : "ချိတ်ဆက်မည်"}
                             </span>
                           </button>
                         );
@@ -881,6 +1072,13 @@ export default function KMMRVPNApp() {
               );
             })}
           </div>
+
+          {/* 320x50 Banner at the bottom of Servers List (Above Bottom Nav) for Trial Users */}
+          {!userProfile?.isPremium && (
+            <div className="pt-2">
+              <AdBanner320x50 />
+            </div>
+          )}
         </div>
       )}
 
@@ -893,6 +1091,10 @@ export default function KMMRVPNApp() {
             <p className="flex items-center gap-2 text-cyan-400">
               <CheckCircle2 className="w-4 h-4" />{" "}
               <span>မြန်နှုန်းမြင့် VIP Premium Server များ</span>
+            </p>
+            <p className="flex items-center gap-2 text-cyan-400">
+              <CheckCircle2 className="w-4 h-4" />{" "}
+              <span>ကြော်ငြာလုံးဝမပါ (No Ads)</span>
             </p>
             <p className="flex items-center gap-2 text-cyan-400">
               <CheckCircle2 className="w-4 h-4" />{" "}
@@ -934,7 +1136,7 @@ export default function KMMRVPNApp() {
                     </div>
                   </div>
                   <p className="text-xs text-slate-400 mt-1">
-                    သက်တမ်း {pkg.days} ရက် • VIP Servers
+                    သက်တမ်း {pkg.days} ရက် • VIP Servers • No Ads
                   </p>
                   <p className="text-lg font-bold text-white mt-2">
                     {pkg.price.toLocaleString()} ကျပ်
@@ -977,6 +1179,58 @@ export default function KMMRVPNApp() {
           initialScrapeHours={scrapeIntervalHours}
           lastScrapeAt={lastScrapeAt}
         />
+      )}
+
+      {/* VIP Server Choice Modal: Buy VIP or Watch Ad for 15-Min Unlock */}
+      {vipModalServer && (
+        <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-5">
+          <div className="bg-[#151e32] border border-amber-500/40 rounded-2xl p-5 w-full max-w-sm space-y-4">
+            <div className="text-center space-y-1">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto mb-2">
+                <Crown className="w-6 h-6 text-amber-400" />
+              </div>
+              <h3 className="font-bold text-base text-white">
+                {vipModalServer.flag} {vipModalServer.name} (VIP)
+              </h3>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                ဤ Server ကို အသုံးပြုရန် VIP Member ဝယ်ယူနိုင်သလို၊ ကြော်ငြာခဏကြည့်ပြီး{" "}
+                <strong className="text-amber-300">၁၅ မိနစ်စာ အခမဲ့</strong> စမ်းသပ်အသုံးပြုနိုင်ပါသည်။
+              </p>
+            </div>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={watchingAd}
+                onClick={handleWatchAdForVipServer}
+                className="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold flex items-center justify-center gap-2"
+              >
+                <PlayCircle className="w-4 h-4" />
+                <span>
+                  {watchingAd
+                    ? "ကြော်ငြာ ဖွင့်နေပါသည်..."
+                    : "ကြော်ငြာကြည့်ပြီး ၁၅ မိနစ် သုံးမည်"}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setVipModalServer(null);
+                  setActiveTab("packages");
+                }}
+                className="w-full py-3 rounded-xl bg-[#2aa8ff] text-slate-950 text-xs font-bold"
+              >
+                VIP Package ဝယ်ယူမည် (No Ads)
+              </button>
+              <button
+                type="button"
+                onClick={() => setVipModalServer(null)}
+                className="w-full py-2.5 rounded-xl bg-slate-800 text-xs font-bold text-slate-300"
+              >
+                မလုပ်တော့ပါ
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Key Regenerate Warning & Confirmation Modal */}
