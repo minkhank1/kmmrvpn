@@ -1074,7 +1074,7 @@ export default function KMMRVPNApp() {
           </div>
 
           {/* 320x50 Banner at the bottom of Servers List (Above Bottom Nav) for Trial Users */}
-          {!userProfile?.isPremium && (
+          { (
             <div className="pt-2">
               <AdBanner320x50 />
             </div>
