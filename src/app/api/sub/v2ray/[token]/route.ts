@@ -119,12 +119,23 @@ export async function GET(
       `${chosen.flag || "🌐"} ${chosen.name} | @kmmrvpn`
     );
 
-    return new NextResponse(Buffer.from(singleKeyLine).toString("base64"), {
-      status: 200,
-      headers: noCacheHeaders,
-    });
-  } catch (e) {
-    console.error("V2Ray Sub Error:", e);
-    return new NextResponse("", { status: 500, headers: noCacheHeaders });
+
+    // user.expireAt (milliseconds) ကို seconds သို့ ပြောင်းခြင်း
+const expireSeconds = Math.floor((Number(user.expireAt) || Date.now()) / 1000);
+
+// ဥပမာ - Unlimited (သို့မဟုတ်) 1000 GB (1 TB) ပြချင်ရင်
+const totalBytes = 1000 * 1024 * 1024 * 1024; // 1000 GB
+
+const headers = {
+  "Content-Type": "text/plain; charset=utf-8",
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+  // V2Box / v2rayNG မှာ Data နဲ့ သက်တမ်း ပြပေးမည့် Header
+  "Subscription-Userinfo": `upload=0; download=0; total=${totalBytes}; expire=${expireSeconds}`,
+  // Subscription နာမည်ကို K-MMR VPN လို့ ပေါ်စေချင်ရင် (Optional)
+  "Profile-Title": `base64:${Buffer.from("K-MMR VPN").toString("base64")}`,
+  // နာရီဘယ်လောက်ခြားတစ်ခါ auto-update လုပ်မလဲ (Optional)
+  "Profile-Update-Interval": "12",
+};
+
   }
 }
