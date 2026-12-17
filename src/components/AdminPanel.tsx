@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { db } from "@/lib/firebase";
 import {
   collection,
   doc,
+  setDoc,
   updateDoc,
   deleteDoc,
   addDoc,
@@ -168,7 +169,7 @@ export default function AdminPanel({
   const [newServerTier, setNewServerTier] = useState<"trial" | "premium">("trial");
   const [newServerPing, setNewServerPing] = useState<number>(80);
   const [bulkKeysText, setBulkKeysText] = useState("");
-  const [bulkTier, setBulkTier] = useState<"trial" | "premium">("premium");
+  const [bulkTier, setBulkTier] = useState<"auto" | "trial" | "premium">("auto");
   const [bulkAdding, setBulkAdding] = useState(false);
 
   // User Edit Modal States
@@ -205,6 +206,33 @@ export default function AdminPanel({
   const [scrapingNow, setScrapingNow] = useState(false);
   const [savingScraperSettings, setSavingScraperSettings] = useState(false);
   const [localLastScrapeAt, setLocalLastScrapeAt] = useState<number>(lastScrapeAt || 0);
+
+  // Sync Firestore settings to inputs so saved links NEVER disappear
+  useEffect(() => {
+    setEditChannelLinkInput(initialChannelLink || "");
+  }, [initialChannelLink]);
+
+  useEffect(() => {
+    setEditAdminUserInput(initialAdminUsername || "");
+  }, [initialAdminUsername]);
+
+  useEffect(() => {
+    if (initialGithubRepoUrl !== undefined) {
+      setGithubRepoInput(initialGithubRepoUrl);
+    }
+  }, [initialGithubRepoUrl]);
+
+  useEffect(() => {
+    if (initialSourceChannel !== undefined) {
+      setSourceChannelInput(initialSourceChannel);
+    }
+  }, [initialSourceChannel]);
+
+  useEffect(() => {
+    if (initialScrapeHours) {
+      setScrapeIntervalHours(initialScrapeHours);
+    }
+  }, [initialScrapeHours]);
 
   const effectiveLastScrape = Math.max(lastScrapeAt || 0, localLastScrapeAt || 0);
 
@@ -319,27 +347,64 @@ export default function AdminPanel({
       const existingBases = new Set(servers.map((s) => getCanonicalKeyBase(s.key)));
       const countryCounts: Record<string, number> = {};
       servers.forEach((s) => (countryCounts[s.country] = (countryCounts[s.country] || 0) + 1));
-      let added = 0;
-      let skipped = 0;
+
+      const uniqueNew = [];
       for (const item of parsedList) {
-        if (existingBases.has(item.canonicalBase)) {
-          skipped++;
-          continue;
-        }
+        if (existingBases.has(item.canonicalBase)) continue;
         existingBases.add(item.canonicalBase);
-        countryCounts[item.country] = (countryCounts[item.country] || 0) + 1;
-        await addDoc(collection(db, "servers"), {
-          name: `${item.country} #${countryCounts[item.country]}`,
-          country: item.country,
-          flag: item.flag,
-          category: item.category,
-          tier: bulkTier,
-          key: item.formattedKey,
-          ping: 80,
-          addedBy: "admin",
-          createdAt: Date.now(),
-        });
-        added++;
+        uniqueNew.push(item);
+      }
+
+      const skipped = parsedList.length - uniqueNew.length;
+      const byCountry: Record<string, typeof uniqueNew> = {};
+      uniqueNew.forEach((item) => {
+        if (!byCountry[item.country]) byCountry[item.country] = [];
+        byCountry[item.country].push(item);
+      });
+
+      let added = 0;
+      for (const country of Object.keys(byCountry)) {
+        const items = byCountry[country];
+        const existingInCountry = countryCounts[country] || 0;
+        const totalInCountry = existingInCountry + items.length;
+
+        // Same rule as Bot Auto-Grab: 1 => VIP, 2-10 => 1 Trial, >10 => 2 Trial
+        let desiredTrials = 0;
+        if (totalInCountry >= 2 && totalInCountry <= 10) desiredTrials = 1;
+        else if (totalInCountry > 10) desiredTrials = 2;
+
+        const existingTrials = servers.filter(
+          (s) => s.country === country && s.tier === "trial"
+        ).length;
+        let remainingTrialSlots = Math.max(0, desiredTrials - existingTrials);
+
+        for (const item of items) {
+          countryCounts[country] = (countryCounts[country] || 0) + 1;
+          let assignedTier: "trial" | "premium" = "premium";
+          if (bulkTier === "auto") {
+            if (remainingTrialSlots > 0) {
+              assignedTier = "trial";
+              remainingTrialSlots--;
+            } else {
+              assignedTier = "premium";
+            }
+          } else {
+            assignedTier = bulkTier;
+          }
+
+          await addDoc(collection(db, "servers"), {
+            name: `${item.country} #${countryCounts[country]}`,
+            country: item.country,
+            flag: item.flag,
+            category: item.category,
+            tier: assignedTier,
+            key: item.formattedKey,
+            ping: 80,
+            addedBy: "admin",
+            createdAt: Date.now() + added,
+          });
+          added++;
+        }
       }
       closeServerModal();
       alert(
@@ -476,9 +541,11 @@ export default function AdminPanel({
     e.preventDefault();
     setSavingGithubRepo(true);
     try {
-      await updateDoc(doc(db, "settings", "global"), {
-        githubRepoUrl: githubRepoInput.trim(),
-      });
+      await setDoc(
+        doc(db, "settings", "global"),
+        { githubRepoUrl: githubRepoInput.trim() },
+        { merge: true }
+      );
       alert("✅ GitHub Subscription URL ကို သိမ်းဆည်းပြီးပါပြီ!");
     } finally {
       setSavingGithubRepo(false);
@@ -489,9 +556,11 @@ export default function AdminPanel({
     if (!githubRepoInput.trim()) return alert("GitHub Subscription URL အရင်ထည့်ပါ။");
     setSyncingGithubNow(true);
     try {
-      await updateDoc(doc(db, "settings", "global"), {
-        githubRepoUrl: githubRepoInput.trim(),
-      });
+      await setDoc(
+        doc(db, "settings", "global"),
+        { githubRepoUrl: githubRepoInput.trim() },
+        { merge: true }
+      );
       const res = await fetch("/api/cron/scrape?force=true&source=github");
       const data = await res.json();
       if (data.lastScrapeAt) setLocalLastScrapeAt(data.lastScrapeAt);
@@ -515,10 +584,14 @@ export default function AdminPanel({
     e.preventDefault();
     setSavingScraperSettings(true);
     try {
-      await updateDoc(doc(db, "settings", "global"), {
-        sourceChannelUsername: sourceChannelInput.trim(),
-        scrapeIntervalHours: Number(scrapeIntervalHours) || 6,
-      });
+      await setDoc(
+        doc(db, "settings", "global"),
+        {
+          sourceChannelUsername: sourceChannelInput.trim(),
+          scrapeIntervalHours: Number(scrapeIntervalHours) || 6,
+        },
+        { merge: true }
+      );
       alert("✅ Channel Link နှင့် နာရီခြား Post ယူချိန်ကို သိမ်းဆည်းပြီးပါပြီ!");
     } finally {
       setSavingScraperSettings(false);
@@ -529,10 +602,14 @@ export default function AdminPanel({
     if (!sourceChannelInput.trim()) return alert("Channel Link / Username အရင်ထည့်ပါ။");
     setScrapingNow(true);
     try {
-      await updateDoc(doc(db, "settings", "global"), {
-        sourceChannelUsername: sourceChannelInput.trim(),
-        scrapeIntervalHours: Number(scrapeIntervalHours) || 6,
-      });
+      await setDoc(
+        doc(db, "settings", "global"),
+        {
+          sourceChannelUsername: sourceChannelInput.trim(),
+          scrapeIntervalHours: Number(scrapeIntervalHours) || 6,
+        },
+        { merge: true }
+      );
       const res = await fetch("/api/cron/scrape?force=true&source=channel");
       const data = await res.json();
       if (data.lastScrapeAt) setLocalLastScrapeAt(data.lastScrapeAt);
@@ -554,10 +631,14 @@ export default function AdminPanel({
 
   const handleSaveGlobalSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateDoc(doc(db, "settings", "global"), {
-      channelLink: editChannelLinkInput.trim(),
-      adminUsername: editAdminUserInput.trim().replace("@", ""),
-    });
+    await setDoc(
+      doc(db, "settings", "global"),
+      {
+        channelLink: editChannelLinkInput.trim(),
+        adminUsername: editAdminUserInput.trim().replace("@", ""),
+      },
+      { merge: true }
+    );
     alert("Settings များကို သိမ်းဆည်းပြီးပါပြီ!");
   };
 
@@ -713,7 +794,7 @@ export default function AdminPanel({
       {/* 1. SERVERS */}
       {adminSection === "servers" && (
         <div className="space-y-3">
-          {/* Admin Live Subscription URL Card (Visible in both TG Mini App & Web Admin URL) */}
+          {/* Admin Live Subscription URL Card */}
           <div className="bg-[#151e32] p-3.5 rounded-2xl border border-cyan-500/30 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
@@ -1584,6 +1665,7 @@ export default function AdminPanel({
                   onChange={(e) => setBulkTier(e.target.value as any)}
                   className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
                 >
+                  <option value="auto">🤖 Auto ခွဲမည် (Country အလိုက် Trial / VIP)</option>
                   <option value="premium">VIP Server (Premium)</option>
                   <option value="trial">Trial Server (Free)</option>
                 </select>
