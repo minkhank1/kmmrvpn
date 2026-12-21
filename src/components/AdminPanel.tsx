@@ -97,6 +97,12 @@ interface AdminPanelProps {
   onLogout?: () => void;
 }
 
+// Default Constants to prevent blank inputs on re-renders or empty Firestore fields
+const DEFAULT_CHANNEL_LINK = "https://t.me/kmmrvpn";
+const DEFAULT_ADMIN_USERNAME = "l0l_ll0ll";
+const DEFAULT_SOURCE_CHANNEL = "@Farah_VPN";
+const DEFAULT_SCRAPE_HOURS = 3;
+
 function toSafeDateInputValue(ts: number | undefined): string {
   const validTs = typeof ts === "number" && !isNaN(ts) && ts > 0 ? ts : Date.now();
   const d = new Date(validTs);
@@ -194,42 +200,54 @@ export default function AdminPanel({
   const [msgBtnUrl, setMsgBtnUrl] = useState("https://kmmrvpn-two.vercel.app/");
   const [sendingMsg, setSendingMsg] = useState(false);
 
-  // Settings States
+  // Settings States with Safe Defaults
   const [newAdminIdInput, setNewAdminIdInput] = useState("");
-  const [editChannelLinkInput, setEditChannelLinkInput] = useState(initialChannelLink);
-  const [editAdminUserInput, setEditAdminUserInput] = useState(initialAdminUsername);
-  const [githubRepoInput, setGithubRepoInput] = useState(initialGithubRepoUrl);
+  const [editChannelLinkInput, setEditChannelLinkInput] = useState(
+    initialChannelLink || DEFAULT_CHANNEL_LINK
+  );
+  const [editAdminUserInput, setEditAdminUserInput] = useState(
+    initialAdminUsername || DEFAULT_ADMIN_USERNAME
+  );
+  const [githubRepoInput, setGithubRepoInput] = useState(initialGithubRepoUrl || "");
   const [savingGithubRepo, setSavingGithubRepo] = useState(false);
   const [syncingGithubNow, setSyncingGithubNow] = useState(false);
-  const [sourceChannelInput, setSourceChannelInput] = useState(initialSourceChannel);
-  const [scrapeIntervalHours, setScrapeIntervalHours] = useState<number>(initialScrapeHours || 6);
+  const [sourceChannelInput, setSourceChannelInput] = useState(
+    initialSourceChannel || DEFAULT_SOURCE_CHANNEL
+  );
+  const [scrapeIntervalHours, setScrapeIntervalHours] = useState<number>(
+    initialScrapeHours || DEFAULT_SCRAPE_HOURS
+  );
   const [scrapingNow, setScrapingNow] = useState(false);
   const [savingScraperSettings, setSavingScraperSettings] = useState(false);
   const [localLastScrapeAt, setLocalLastScrapeAt] = useState<number>(lastScrapeAt || 0);
 
-  // Sync Firestore settings to inputs so saved links NEVER disappear
+  // Sync Firestore settings to inputs safely (NEVER overwrite with empty string)
   useEffect(() => {
-    setEditChannelLinkInput(initialChannelLink || "");
+    if (initialChannelLink && initialChannelLink.trim()) {
+      setEditChannelLinkInput(initialChannelLink);
+    }
   }, [initialChannelLink]);
 
   useEffect(() => {
-    setEditAdminUserInput(initialAdminUsername || "");
+    if (initialAdminUsername && initialAdminUsername.trim()) {
+      setEditAdminUserInput(initialAdminUsername);
+    }
   }, [initialAdminUsername]);
 
   useEffect(() => {
-    if (initialGithubRepoUrl !== undefined) {
+    if (initialGithubRepoUrl && initialGithubRepoUrl.trim()) {
       setGithubRepoInput(initialGithubRepoUrl);
     }
   }, [initialGithubRepoUrl]);
 
   useEffect(() => {
-    if (initialSourceChannel !== undefined) {
+    if (initialSourceChannel && initialSourceChannel.trim()) {
       setSourceChannelInput(initialSourceChannel);
     }
   }, [initialSourceChannel]);
 
   useEffect(() => {
-    if (initialScrapeHours) {
+    if (initialScrapeHours && initialScrapeHours > 0) {
       setScrapeIntervalHours(initialScrapeHours);
     }
   }, [initialScrapeHours]);
@@ -584,14 +602,18 @@ export default function AdminPanel({
     e.preventDefault();
     setSavingScraperSettings(true);
     try {
+      const channelToSave = sourceChannelInput.trim() || DEFAULT_SOURCE_CHANNEL;
+      const hoursToSave = Number(scrapeIntervalHours) || DEFAULT_SCRAPE_HOURS;
       await setDoc(
         doc(db, "settings", "global"),
         {
-          sourceChannelUsername: sourceChannelInput.trim(),
-          scrapeIntervalHours: Number(scrapeIntervalHours) || 6,
+          sourceChannelUsername: channelToSave,
+          scrapeIntervalHours: hoursToSave,
         },
         { merge: true }
       );
+      setSourceChannelInput(channelToSave);
+      setScrapeIntervalHours(hoursToSave);
       alert("✅ Channel Link နှင့် နာရီခြား Post ယူချိန်ကို သိမ်းဆည်းပြီးပါပြီ!");
     } finally {
       setSavingScraperSettings(false);
@@ -599,14 +621,16 @@ export default function AdminPanel({
   };
 
   const handleRunChannelScrapeNow = async () => {
-    if (!sourceChannelInput.trim()) return alert("Channel Link / Username အရင်ထည့်ပါ။");
+    const channelToUse = sourceChannelInput.trim() || DEFAULT_SOURCE_CHANNEL;
+    const hoursToUse = Number(scrapeIntervalHours) || DEFAULT_SCRAPE_HOURS;
+    if (!channelToUse) return alert("Channel Link / Username အရင်ထည့်ပါ။");
     setScrapingNow(true);
     try {
       await setDoc(
         doc(db, "settings", "global"),
         {
-          sourceChannelUsername: sourceChannelInput.trim(),
-          scrapeIntervalHours: Number(scrapeIntervalHours) || 6,
+          sourceChannelUsername: channelToUse,
+          scrapeIntervalHours: hoursToUse,
         },
         { merge: true }
       );
@@ -631,14 +655,19 @@ export default function AdminPanel({
 
   const handleSaveGlobalSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    const channelLinkToSave = editChannelLinkInput.trim() || DEFAULT_CHANNEL_LINK;
+    const adminUserToSave =
+      editAdminUserInput.trim().replace("@", "") || DEFAULT_ADMIN_USERNAME;
     await setDoc(
       doc(db, "settings", "global"),
       {
-        channelLink: editChannelLinkInput.trim(),
-        adminUsername: editAdminUserInput.trim().replace("@", ""),
+        channelLink: channelLinkToSave,
+        adminUsername: adminUserToSave,
       },
       { merge: true }
     );
+    setEditChannelLinkInput(channelLinkToSave);
+    setEditAdminUserInput(adminUserToSave);
     alert("Settings များကို သိမ်းဆည်းပြီးပါပြီ!");
   };
 
@@ -1341,7 +1370,7 @@ export default function AdminPanel({
                 type="text"
                 value={sourceChannelInput}
                 onChange={(e) => setSourceChannelInput(e.target.value)}
-                placeholder="https://t.me/s/Farah_VPN (သို့) @Farah_VPN"
+                placeholder="@Farah_VPN"
                 className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
               />
             </div>
@@ -1434,7 +1463,7 @@ export default function AdminPanel({
               type="url"
               value={editChannelLinkInput}
               onChange={(e) => setEditChannelLinkInput(e.target.value)}
-              placeholder="https://t.me/+AbCdEfGhIjK..."
+              placeholder="https://t.me/kmmrvpn"
               className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
               required
             />
@@ -1442,7 +1471,7 @@ export default function AdminPanel({
               type="text"
               value={editAdminUserInput}
               onChange={(e) => setEditAdminUserInput(e.target.value)}
-              placeholder="Farah_VPN"
+              placeholder="l0l_ll0ll"
               className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
               required
             />
