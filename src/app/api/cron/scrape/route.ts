@@ -33,44 +33,54 @@ function normalizeGithubRawUrl(input: string): string | null {
 }
 
 /**
- * Re-assign Trial / VIP tiers per country for Bot servers:
- * - 1 server in country => VIP
- * - 2 to 10 servers in country => 1 Trial, rest VIP
- * - > 10 servers in country => 2 Trial, rest VIP
+ * Re-assign Trial / VIP tiers per (Country + Category) separately:
+ * - Outline & V2Ray are calculated independently for each country.
+ * - 1 server in group => VIP
+ * - 2 to 10 servers in group => 1 Trial, rest VIP
+ * - > 10 servers in group => 2 Trial, rest VIP
  */
-async function rebalanceCountryTiers() {
+async function rebalanceCountryAndCategoryTiers() {
   const allSnap = await adminDb.collection("servers").get();
-  const byCountry: Record<string, FirebaseFirestore.QueryDocumentSnapshot[]> = {};
+  const byGroup: Record<string, FirebaseFirestore.QueryDocumentSnapshot[]> = {};
 
   allSnap.docs.forEach((docSnap) => {
     const data = docSnap.data();
-    const country = String(data.country || "Server");
-    if (!byCountry[country]) byCountry[country] = [];
-    byCountry[country].push(docSnap);
+    const country = String(data.country || "Server").trim();
+    const category = data.category === "outline" ? "outline" : "v2ray";
+    const groupKey = `${country}__${category}`;
+    if (!byGroup[groupKey]) byGroup[groupKey] = [];
+    byGroup[groupKey].push(docSnap);
   });
 
   const batch = adminDb.batch();
   let hasUpdates = false;
 
-  for (const country of Object.keys(byCountry)) {
-    const docs = byCountry[country].sort(
+  for (const groupKey of Object.keys(byGroup)) {
+    const docs = byGroup[groupKey].sort(
       (a, b) => (Number(a.data().ping) || 999) - (Number(b.data().ping) || 999)
     );
     const total = docs.length;
-    const botDocs = docs.filter((d) => d.data().addedBy === "bot");
-    if (botDocs.length === 0) continue;
+
+    // Auto-managed servers: bot & github (manual admin servers keep their tier unless needed)
+    const autoDocs = docs.filter((d) => {
+      const addedBy = d.data().addedBy;
+      return addedBy === "bot" || addedBy === "github";
+    });
+    if (autoDocs.length === 0) continue;
 
     let desiredTrials = 0;
     if (total >= 2 && total <= 10) desiredTrials = 1;
     else if (total > 10) desiredTrials = 2;
 
-    // Count existing manual admin trial servers in this country
-    const manualTrials = docs.filter(
-      (d) => d.data().addedBy !== "bot" && d.data().tier === "trial"
-    ).length;
+    // Count existing manual admin trial servers in this exact (country + category) group
+    const manualTrials = docs.filter((d) => {
+      const addedBy = d.data().addedBy;
+      return addedBy !== "bot" && addedBy !== "github" && d.data().tier === "trial";
+    }).length;
+
     let remainingTrialSlots = Math.max(0, desiredTrials - manualTrials);
 
-    for (const d of botDocs) {
+    for (const d of autoDocs) {
       const targetTier = remainingTrialSlots > 0 ? "trial" : "premium";
       if (remainingTrialSlots > 0) remainingTrialSlots--;
       if (d.data().tier !== targetTier) {
@@ -97,7 +107,7 @@ export async function GET(request: Request) {
 
     const sourceChannel = String(settings.sourceChannelUsername || "").trim();
     const githubRepoUrl = String(settings.githubRepoUrl || "").trim();
-    const intervalHours = Number(settings.scrapeIntervalHours) || 6;
+    const intervalHours = Number(settings.scrapeIntervalHours) || 3;
     const lastScrapeAt = Number(settings.lastScrapeAt) || 0;
 
     if (!force && Date.now() - lastScrapeAt < intervalHours * 3600 * 1000) {
@@ -194,8 +204,10 @@ export async function GET(request: Request) {
       }
     }
 
-    // Check up to 35 newest unique keys (skip dead servers)
-    const candidates = uniqueNewItems.slice(-35);
+    // For GitHub manual sync: check ALL unique keys (no 35 cap).
+    // For Channel auto-grab: keep newest 35 unique keys.
+    const isGithubOnly = sourceFilter === "github";
+    const candidates = isGithubOnly ? uniqueNewItems : uniqueNewItems.slice(-35);
     const candidateKeys = candidates.map((c) => c.formattedKey);
     const healthResults =
       candidateKeys.length > 0 ? await checkKeysBatchRealDelay(candidateKeys) : [];
@@ -224,19 +236,20 @@ export async function GET(request: Request) {
         country,
         flag,
         category: item.category,
-        tier: "premium", // Will be rebalanced immediately below
+        tier: "premium", // Rebalanced below per (country + category)
         key: cleanKey,
         ping: check.ping || 80,
-        addedBy: "bot",
+        // Mark GitHub sync as "github" so it is NOT deleted by bot's 2-batch retention
+        addedBy: isGithubOnly ? "github" : "bot",
         scrapeBatchId: currentBatchId,
         createdAt: Date.now() + i,
       });
       addedCount++;
     }
 
-    // 4. Rolling 2-Batch Retention for Bot Servers (Keep only latest 2 batches, delete older batches)
+    // 4. Rolling 2-Batch Retention ONLY for Telegram Bot Servers (skip for GitHub manual sync)
     let deletedOldBatchServers = 0;
-    if (addedCount > 0) {
+    if (!isGithubOnly && addedCount > 0) {
       const updatedBotSnap = await adminDb
         .collection("servers")
         .where("addedBy", "==", "bot")
@@ -250,7 +263,6 @@ export async function GET(request: Request) {
         )
       ).sort((a, b) => Number(b) - Number(a)); // Newest first
 
-      // Keep top 2 latest batches (e.g. Batch 3 and Batch 2), delete Batch 1 and older
       if (batchIds.length > 2) {
         const keepSet = new Set(batchIds.slice(0, 2));
         const delBatch = adminDb.batch();
@@ -267,8 +279,8 @@ export async function GET(request: Request) {
       }
     }
 
-    // 5. Rebalance Trial vs VIP per country rules
-    await rebalanceCountryTiers();
+    // 5. Rebalance Trial vs VIP separately for Outline & V2Ray per country
+    await rebalanceCountryAndCategoryTiers();
 
     const nowTs = Date.now();
     await sysRef.set({ lastScrapeAt: nowTs }, { merge: true });
