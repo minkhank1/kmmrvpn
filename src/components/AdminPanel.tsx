@@ -54,7 +54,7 @@ export interface ServerItem {
   tier: "trial" | "premium";
   key: string;
   ping: number;
-  addedBy?: "admin" | "bot";
+  addedBy?: "admin" | "bot" | "github";
   createdAt: number;
 }
 
@@ -374,25 +374,32 @@ export default function AdminPanel({
       }
 
       const skipped = parsedList.length - uniqueNew.length;
-      const byCountry: Record<string, typeof uniqueNew> = {};
+
+      // Group separately by Country + Category (outline vs v2ray)
+      const byGroup: Record<string, typeof uniqueNew> = {};
       uniqueNew.forEach((item) => {
-        if (!byCountry[item.country]) byCountry[item.country] = [];
-        byCountry[item.country].push(item);
+        const groupKey = `${item.country}__${item.category}`;
+        if (!byGroup[groupKey]) byGroup[groupKey] = [];
+        byGroup[groupKey].push(item);
       });
 
       let added = 0;
-      for (const country of Object.keys(byCountry)) {
-        const items = byCountry[country];
-        const existingInCountry = countryCounts[country] || 0;
-        const totalInCountry = existingInCountry + items.length;
+      for (const groupKey of Object.keys(byGroup)) {
+        const items = byGroup[groupKey];
+        const [country, category] = groupKey.split("__");
 
-        // Same rule as Bot Auto-Grab: 1 => VIP, 2-10 => 1 Trial, >10 => 2 Trial
+        const existingInGroup = servers.filter(
+          (s) => s.country === country && s.category === category
+        ).length;
+        const totalInGroup = existingInGroup + items.length;
+
+        // Rule per (country + category): 1 => VIP, 2-10 => 1 Trial, >10 => 2 Trial
         let desiredTrials = 0;
-        if (totalInCountry >= 2 && totalInCountry <= 10) desiredTrials = 1;
-        else if (totalInCountry > 10) desiredTrials = 2;
+        if (totalInGroup >= 2 && totalInGroup <= 10) desiredTrials = 1;
+        else if (totalInGroup > 10) desiredTrials = 2;
 
         const existingTrials = servers.filter(
-          (s) => s.country === country && s.tier === "trial"
+          (s) => s.country === country && s.category === category && s.tier === "trial"
         ).length;
         let remainingTrialSlots = Math.max(0, desiredTrials - existingTrials);
 
@@ -743,6 +750,10 @@ export default function AdminPanel({
       id: "bot",
       label: `🤖 BOT (${servers.filter((s) => s.addedBy === "bot").length})`,
     },
+    {
+      id: "github",
+      label: `GITHUB (${servers.filter((s) => s.addedBy === "github").length})`,
+    },
     ...countryNames.map((c) => ({
       id: c,
       label: `${c} (${servers.filter((s) => s.country === c).length})`,
@@ -756,6 +767,7 @@ export default function AdminPanel({
     }
     if (adminServerFilter === "all") return true;
     if (adminServerFilter === "bot") return s.addedBy === "bot";
+    if (adminServerFilter === "github") return s.addedBy === "github";
     if (adminServerFilter === "premium" || adminServerFilter === "trial")
       return s.tier === adminServerFilter;
     if (adminServerFilter === "outline" || adminServerFilter === "v2ray")
@@ -968,6 +980,12 @@ export default function AdminPanel({
                       <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 font-bold">
                         <Bot className="w-2.5 h-2.5" />
                         BOT
+                      </span>
+                    )}
+                    {srv.addedBy === "github" && (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
+                        <GitBranch className="w-2.5 h-2.5" />
+                        GITHUB
                       </span>
                     )}
                   </div>
@@ -1694,7 +1712,7 @@ export default function AdminPanel({
                   onChange={(e) => setBulkTier(e.target.value as any)}
                   className="w-full bg-[#0b1120] border border-slate-700 rounded-xl p-2.5 text-xs text-white"
                 >
-                  <option value="auto">🤖 Auto ခွဲမည် (Country အလိုက် Trial / VIP)</option>
+                  <option value="auto">🤖 Auto ခွဲမည် (Country + Outline/V2Ray အလိုက် Trial / VIP)</option>
                   <option value="premium">VIP Server (Premium)</option>
                   <option value="trial">Trial Server (Free)</option>
                 </select>
