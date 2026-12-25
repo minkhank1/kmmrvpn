@@ -607,19 +607,40 @@ export default function KMMRVPNApp() {
     }
   };
 
-  const handleOpenOutlineApp = () => {
+    const handleOpenExternalBridge = () => {
     if (isExpired) return alert("သက်တမ်းကုန်ဆုံးနေပါသည်။");
-    navigator.clipboard.writeText(dynamicKey);
+
+    // 1. Copy key immediately as backup
+    navigator.clipboard.writeText(dynamicKey).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
+
+    // 2. Build deep link depending on protocol
+    const targetDeepLink =
+      protocol === "outline"
+        ? dynamicKey
+        : `kmmrv2://install-config?url=${encodeURIComponent(dynamicKey)}&name=${encodeURIComponent(
+            "K-MMR VPN"
+          )}`;
+
+    const baseUrl =
+      typeof window !== "undefined"
+        ? window.location.origin
+        : `https://${domain || "kmmrvpn-two.vercel.app"}`;
+
+    const bridgeUrl = `${baseUrl}/open-link?type=${protocol}&name=${encodeURIComponent(
+      "K-MMR VPN"
+    )}&url=${encodeURIComponent(targetDeepLink)}`;
+
+    // 3. Force open in external browser (Chrome/Brave/Safari)
     const tg = (window as any).Telegram?.WebApp;
-    if (tg?.openLink) {
-      try {
-        tg.openLink(dynamicKey);
-      } catch {}
+    if (tg && typeof tg.openLink === "function") {
+      tg.openLink(bridgeUrl);
+    } else {
+      window.open(bridgeUrl, "_blank", "noopener,noreferrer");
     }
-    alert("✅ Key ကို Copy ကူးပြီးပါပြီ! Outline App ဖွင့်ပြီး Paste ချ၍ Add လုပ်ပါ။");
   };
+
 
   const handleContactAdmin = (customText: string) => {
     const tg = (window as any).Telegram?.WebApp;
@@ -914,23 +935,20 @@ export default function KMMRVPNApp() {
             </div>
           </div>
 
-          {!isExpired && (
+                    {!isExpired && (
             <button
-              onClick={protocol === "outline" ? handleOpenOutlineApp : handleCopyKey}
+              onClick={handleOpenExternalBridge}
               className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20"
             >
               <span>
                 {protocol === "outline"
                   ? "Outline တွင် Key ထည့်မည်"
-                  : "V2Ray Subscription Link ကူးယူမည်"}
+                  : "V2Ray (K-MMR) တွင် Key ထည့်မည်"}
               </span>
-              {protocol === "outline" ? (
-                <ExternalLink className="w-4 h-4" />
-              ) : (
-                <Copy className="w-4 h-4" />
-              )}
+              <ExternalLink className="w-4 h-4" />
             </button>
           )}
+
         </div>
       )}
 
