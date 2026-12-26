@@ -18,6 +18,7 @@ function OpenLinkContent() {
     typeParam === "v2ray" ||
     rawUrl.startsWith("kmmrv2://") ||
     rawUrl.startsWith("vless://") ||
+    rawUrl.startsWith("v2rayng://") ||
     rawUrl.startsWith("vmess://") ||
     rawUrl.startsWith("trojan://");
 
@@ -148,7 +149,7 @@ function OpenLinkContent() {
               {appName} မသွင်းရသေးဘူးလား?
             </p>
             <a
-              href="https://t.me/kmmrvpn"
+              href="https://t.me/kmmrvpn/3"
               target="_blank"
               rel="noreferrer"
               className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 border border-slate-200"
