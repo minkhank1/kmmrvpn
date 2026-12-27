@@ -114,63 +114,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
     }
 
     // ---------------------------------------------------------
-    // 2. Groq Vision API (Backup 1)
-    // ---------------------------------------------------------
-    if (!rawText && groqApiKey) {
-      const groqModels = ["qwen/qwen3.8-27b"];
-      for (const model of groqModels) {
-        try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 7000);
-          const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${groqApiKey}`,
-            },
-            signal: controller.signal,
-            body: JSON.stringify({
-              model,
-              temperature: 0.1,
-              response_format: { type: "json_object" },
-              messages: [
-                {
-                  role: "user",
-                  content: [
-                    { type: "text", text: prompt },
-                    {
-                      type: "image_url",
-                      image_url: {
-                        url: `data:${safeMime};base64,${cleanBase64}`,
-                      },
-                    },
-                  ],
-                },
-              ],
-            }),
-          });
-          clearTimeout(timeoutId);
-          lastStatus = res.status;
-          if (res.ok) {
-            const data = await res.json();
-            const text = data?.choices?.[0]?.message?.content;
-            if (text) {
-              rawText = text;
-              usedProvider = `groq:${model}`;
-              break;
-            }
-          } else {
-            errors.push(`${model}:${res.status}`);
-          }
-        } catch (e) {
-          console.error(`Groq ${model} error:`, e);
-          errors.push(`${model}:timeout/err`);
-        }
-      }
-    }
-
-    // ---------------------------------------------------------
-    // 3. OpenRouter Free Vision API (Backup 2)
+    // 2. OpenRouter Free Vision API (Backup 2)
     // ---------------------------------------------------------
     if (!rawText && openRouterKey) {
       const openRouterModels = [
@@ -222,6 +166,63 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
           }
         } catch (e) {
           console.error(`OpenRouter ${model} error:`, e);
+          errors.push(`${model}:timeout/err`);
+        }
+      }
+    }
+
+
+    // ---------------------------------------------------------
+    // 3. Groq Vision API (Backup 1)
+    // ---------------------------------------------------------
+    if (!rawText && groqApiKey) {
+      const groqModels = ["qwen/qwen3.8-27b"];
+      for (const model of groqModels) {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 7000);
+          const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${groqApiKey}`,
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+              model,
+              temperature: 0.1,
+              response_format: { type: "json_object" },
+              messages: [
+                {
+                  role: "user",
+                  content: [
+                    { type: "text", text: prompt },
+                    {
+                      type: "image_url",
+                      image_url: {
+                        url: `data:${safeMime};base64,${cleanBase64}`,
+                      },
+                    },
+                  ],
+                },
+              ],
+            }),
+          });
+          clearTimeout(timeoutId);
+          lastStatus = res.status;
+          if (res.ok) {
+            const data = await res.json();
+            const text = data?.choices?.[0]?.message?.content;
+            if (text) {
+              rawText = text;
+              usedProvider = `groq:${model}`;
+              break;
+            }
+          } else {
+            errors.push(`${model}:${res.status}`);
+          }
+        } catch (e) {
+          console.error(`Groq ${model} error:`, e);
           errors.push(`${model}:timeout/err`);
         }
       }
@@ -370,11 +371,14 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
       );
     }
 
-    // Note check ("မုန့်ဖိုး")
-    const requiredNote = (process.env.PAYMENT_REQUIRED_NOTE || "မုန့်ဖိုး").trim();
+        // Note check ("Pocket Money")
+    const requiredNote = (process.env.PAYMENT_REQUIRED_NOTE || "Pocket Money")
+      .trim()
+      .toLowerCase();
     const gotNote = (parsed.note || "").trim();
+    const gotNoteLower = gotNote.toLowerCase();
 
-    if (!gotNote.includes(requiredNote)) {
+    if (!gotNoteLower.includes(requiredNote)) {
       await sendPhotoToAdmin(
         `⚠️ <b>Note Mismatch (Held)</b>\n\n` +
           `👤 User ID: <code>${tgId}</code>\n` +
@@ -388,11 +392,12 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
         {
           success: false,
           error:
-            'ငွေလွှဲပြေစာ၏ Note တွင် "မုန့်ဖိုး" ဟု ရေးသားထားခြင်း မရှိပါ။ Admin ထံ ဆက်သွယ်ပေးပါ။',
+            'ငွေလွှဲပြေစာ၏ Note တွင် "Pocket Money" ဟု ရေးသားထားခြင်း မရှိပါ။ Admin ထံ ဆက်သွယ်ပေးပါ။',
         },
         { status: 400 }
       );
     }
+
 
     // Amount check
     if (amount < requiredAmount) {
