@@ -55,8 +55,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
     let rawText = "";
     let usedProvider = "";
     let lastStatus = 500;
-        let errors: string[] = [];
-        
+    const errors: string[] = [];
 
     // ---------------------------------------------------------
     // 1. Gemini API (Primary)
@@ -104,16 +103,19 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
               usedProvider = model;
               break;
             }
-          }
-                  } else {
+          } else {
             errors.push(`${model}:${res.status}`);
           }
-
+        } catch (e) {
+          console.error(`Gemini ${model} error:`, e);
+          errors.push(`${model}:timeout/err`);
+        }
       }
     }
 
     // ---------------------------------------------------------
-        // 2. Groq Vision API (Backup 1)
+    // 2. Groq Vision API (Backup 1)
+    // ---------------------------------------------------------
     if (!rawText && groqApiKey) {
       const groqModels = ["qwen/qwen3.8-27b"];
       for (const model of groqModels) {
@@ -157,16 +159,19 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
               usedProvider = `groq:${model}`;
               break;
             }
-          }
-                  } else {
+          } else {
             errors.push(`${model}:${res.status}`);
           }
-
+        } catch (e) {
+          console.error(`Groq ${model} error:`, e);
+          errors.push(`${model}:timeout/err`);
+        }
       }
     }
 
     // ---------------------------------------------------------
-        // 3. OpenRouter Free Vision API (Backup 2)
+    // 3. OpenRouter Free Vision API (Backup 2)
+    // ---------------------------------------------------------
     if (!rawText && openRouterKey) {
       const openRouterModels = [
         "google/gemma-4-31b-it:free",
@@ -212,10 +217,13 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
               usedProvider = `openrouter:${model}`;
               break;
             }
-          }
-                  } else {
+          } else {
             errors.push(`${model}:${res.status}`);
           }
+        } catch (e) {
+          console.error(`OpenRouter ${model} error:`, e);
+          errors.push(`${model}:timeout/err`);
+        }
       }
     }
 
@@ -243,7 +251,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
     // ---------------------------------------------------------
     // 4. Final Fallback: Telegram Admin sendPhoto
     // ---------------------------------------------------------
-        if (!rawText) {
+    if (!rawText) {
       await sendPhotoToAdmin(
         `📩 <b>Manual Review Needed</b>\n\n` +
           `👤 User ID: <code>${tgId}</code>\n` +
