@@ -15,10 +15,10 @@ export async function POST(request: Request) {
     }
 
     const geminiApiKey = process.env.GEMINI_API_KEY;
-    const groqApiKey = process.env.GROQ_API_KEY;
     const openRouterKey = process.env.OPENROUTER_API_KEY;
+    const groqApiKey = process.env.GROQ_API_KEY;
 
-    if (!geminiApiKey && !groqApiKey && !openRouterKey) {
+    if (!geminiApiKey && !openRouterKey && !groqApiKey) {
       return NextResponse.json(
         { success: false, error: "ငွေပေးချေမှု စစ်ဆေးရေးစနစ် ခေတ္တပြင်ဆင်နေပါသည်။" },
         { status: 500 }
