@@ -504,18 +504,35 @@ export default function KMMRVPNApp() {
     setTimeout(() => setCopiedPhone(false), 2000);
   };
 
-  const handleUploadPaymentSlip = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleUploadPaymentSlip = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !tgUser || !selectedPkg) return;
     setSlipUploading(true);
     try {
+      // 1. Compress image via Canvas (max width 1024px, JPEG 0.75) so it never hits Vercel 4.5MB limit
       const base64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ""));
-        reader.onerror = () => reject(new Error("Read error"));
+        reader.onerror = () => reject(new Error("ပုံဖတ်၍ မရပါ။"));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error("ပုံဖော်မှု မမှန်ကန်ပါ။"));
+          img.onload = () => {
+            const canvas = document.createElement("canvas");
+            const maxW = 1024;
+            const scale = img.width > maxW ? maxW / img.width : 1;
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return resolve(String(reader.result || ""));
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL("image/jpeg", 0.75));
+          };
+          img.src = String(reader.result || "");
+        };
         reader.readAsDataURL(file);
       });
 
+      // 2. Send compressed JPEG to Backend API
       const res = await fetch("/api/payment/verify-slip", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -523,10 +540,20 @@ export default function KMMRVPNApp() {
           tgId: tgUser.id,
           packageId: selectedPkg.id,
           imageBase64: base64,
-          mimeType: file.type || "image/jpeg",
+          mimeType: "image/jpeg",
         }),
       });
-      const data = await res.json();
+
+      // 3. Safely read response (shows real error instead of generic message)
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        alert(`Server Error (${res.status}): ပြေစာစစ်ဆေးသည့် API ချိတ်ဆက်မှု မအောင်မြင်ပါ။`);
+        return;
+      }
+
       if (data.success) {
         alert(data.message);
         setShowPaymentModal(false);
@@ -534,8 +561,8 @@ export default function KMMRVPNApp() {
       } else {
         alert(data.error || "စစ်ဆေးမှု မအောင်မြင်ပါ။");
       }
-    } catch {
-      alert("ပုံပေးပို့ရာတွင် အခက်အခဲရှိနေပါသည်။ ထပ်မံကြိုးစားပါ။");
+    } catch (err: any) {
+      alert(err?.message || "ပုံပေးပို့ရာတွင် အခက်အခဲရှိနေပါသည်။ ထပ်မံကြိုးစားပါ။");
     } finally {
       setSlipUploading(false);
       e.target.value = "";
