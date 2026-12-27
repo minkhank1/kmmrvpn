@@ -49,7 +49,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
   "app": "string (KBZPay, WavePay, etc.)"
 }`;
 
-        const modelsToTry = ["gemini-2.5-flash-lite", "gemini-2.5-flash"];
+    const modelsToTry = ["gemini-3.6-flash", "gemini-flash-latest"];
     let geminiRes: Response | null = null;
     let lastStatus = 500;
 
