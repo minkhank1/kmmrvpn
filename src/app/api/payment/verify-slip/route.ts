@@ -55,6 +55,8 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
     let rawText = "";
     let usedProvider = "";
     let lastStatus = 500;
+        let errors: string[] = [];
+        
 
     // ---------------------------------------------------------
     // 1. Gemini API (Primary)
@@ -103,20 +105,17 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
               break;
             }
           }
-        } catch (e) {
-          console.error(`Gemini ${model} error:`, e);
-        }
+                  } else {
+            errors.push(`${model}:${res.status}`);
+          }
+
       }
     }
 
     // ---------------------------------------------------------
-    // 2. Groq Vision API (Backup 1 - Fast)
-    // ---------------------------------------------------------
+        // 2. Groq Vision API (Backup 1)
     if (!rawText && groqApiKey) {
-      const groqModels = [
-        "meta-llama/llama-4-scout-17b-16e-instruct",
-        "llama-3.2-11b-vision-preview",
-      ];
+      const groqModels = ["qwen/qwen3.8-27b"];
       for (const model of groqModels) {
         try {
           const controller = new AbortController();
@@ -159,19 +158,19 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
               break;
             }
           }
-        } catch (e) {
-          console.error(`Groq ${model} error:`, e);
-        }
+                  } else {
+            errors.push(`${model}:${res.status}`);
+          }
+
       }
     }
 
     // ---------------------------------------------------------
-    // 3. OpenRouter Free Vision API (Backup 2)
-    // ---------------------------------------------------------
+        // 3. OpenRouter Free Vision API (Backup 2)
     if (!rawText && openRouterKey) {
       const openRouterModels = [
-        "qwen/qwen2.5-vl-72b-instruct:free",
-        "meta-llama/llama-3.2-11b-vision-instruct:free",
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
       ];
       for (const model of openRouterModels) {
         try {
@@ -214,9 +213,9 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
               break;
             }
           }
-        } catch (e) {
-          console.error(`OpenRouter ${model} error:`, e);
-        }
+                  } else {
+            errors.push(`${model}:${res.status}`);
+          }
       }
     }
 
@@ -244,12 +243,13 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
     // ---------------------------------------------------------
     // 4. Final Fallback: Telegram Admin sendPhoto
     // ---------------------------------------------------------
-    if (!rawText) {
+        if (!rawText) {
       await sendPhotoToAdmin(
-        `📩 <b>Manual Review Needed (All Engines Busy: ${lastStatus})</b>\n\n` +
+        `📩 <b>Manual Review Needed</b>\n\n` +
           `👤 User ID: <code>${tgId}</code>\n` +
           `📦 Package: ${pkgName}\n` +
-          `💰 Expected: ${requiredAmount.toLocaleString()} Ks`
+          `💰 Expected: ${requiredAmount.toLocaleString()} Ks\n` +
+          `🛠 Debug: <code>${errors.join(" | ") || lastStatus}</code>`
       );
       return NextResponse.json({
         success: true,
