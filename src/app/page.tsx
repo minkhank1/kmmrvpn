@@ -1317,7 +1317,7 @@ export default function KMMRVPNApp() {
                 ငွေလွှဲသည့်အခါ <strong>Note</strong> နေရာတွင် VPN ဝယ်ယူရန်၊ သက်တမ်းတိုးရန်ဟု{" "}
                 <strong>လုံးဝ မရေးဘဲ</strong>{" "}
                 <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 font-bold">
-                  မုန့်ဖိုး
+                  Pocket Money
                 </span>{" "}
                 ဟုသာ ရေးပေးပါ။
               </p>
