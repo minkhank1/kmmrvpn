@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
 
+export const maxDuration = 60; // Vercel timeout ကို ၆၀ စက္ကန့်အထိ တိုးပေးရန်
+
 export async function POST(request: Request) {
   try {
     const { tgId, packageId, imageBase64, mimeType } = await request.json();
@@ -47,17 +49,21 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
   "app": "string (KBZPay, WavePay, etc.)"
 }`;
 
-    const modelsToTry = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest"];
+        const modelsToTry = ["gemini-2.5-flash-lite", "gemini-2.5-flash"];
     let geminiRes: Response | null = null;
     let lastStatus = 500;
 
     for (const model of modelsToTry) {
       try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000); // 8s timeout
+
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
             body: JSON.stringify({
               contents: [
                 {
@@ -80,20 +86,21 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
           }
         );
 
+        clearTimeout(timeoutId);
         lastStatus = res.status;
         if (res.ok) {
           geminiRes = res;
           break;
         }
-        // Only try next model on temporary overload / rate limit / not found
         if (res.status !== 503 && res.status !== 429 && res.status !== 404) {
           geminiRes = res;
           break;
         }
       } catch (e) {
-        console.error(`Model ${model} error:`, e);
+        console.error(`Model ${model} error/timeout:`, e);
       }
     }
+
 
     if (!geminiRes || !geminiRes.ok) {
       return NextResponse.json(
