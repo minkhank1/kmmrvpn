@@ -47,45 +47,63 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
   "app": "string (KBZPay, WavePay, etc.)"
 }`;
 
-const geminiRes = await fetch(
-  `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${geminiApiKey}`,
+    const modelsToTry = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest"];
+    let geminiRes: Response | null = null;
+    let lastStatus = 500;
 
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
+    for (const model of modelsToTry) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [
                 {
-                  inline_data: {
-                    mime_type: mimeType || "image/jpeg",
-                    data: cleanBase64,
-                  },
+                  parts: [
+                    { text: prompt },
+                    {
+                      inline_data: {
+                        mime_type: mimeType || "image/jpeg",
+                        data: cleanBase64,
+                      },
+                    },
+                  ],
                 },
               ],
-            },
-          ],
-          generationConfig: {
-            responseMimeType: "application/json",
-            temperature: 0.1,
-          },
-        }),
-      }
-    );
+              generationConfig: {
+                responseMimeType: "application/json",
+                temperature: 0.1,
+              },
+            }),
+          }
+        );
 
-        if (!geminiRes.ok) {
-      const errBody = await geminiRes.text();
-      console.error("Gemini API Error:", geminiRes.status, errBody);
+        lastStatus = res.status;
+        if (res.ok) {
+          geminiRes = res;
+          break;
+        }
+        // Only try next model on temporary overload / rate limit / not found
+        if (res.status !== 503 && res.status !== 429 && res.status !== 404) {
+          geminiRes = res;
+          break;
+        }
+      } catch (e) {
+        console.error(`Model ${model} error:`, e);
+      }
+    }
+
+    if (!geminiRes || !geminiRes.ok) {
       return NextResponse.json(
         {
           success: false,
-          error: `ပြေစာ စစ်ဆေးရာတွင် အခက်အခဲရှိနေပါသည်။ (${geminiRes.status})`,
+          error: `ပြေစာ စစ်ဆေးရာတွင် အခက်အခဲရှိနေပါသည်။ (${lastStatus}) ခေတ္တစောင့်ပြီး ပြန်လည်တင်ပေးပါ။`,
         },
         { status: 500 }
       );
-        }
+    }
     
 
     const geminiData = await geminiRes.json();
