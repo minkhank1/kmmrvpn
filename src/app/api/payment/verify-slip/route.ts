@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
 
-export const maxDuration = 60; // Vercel timeout ကို ၆၀ စက္ကန့်အထိ တိုးပေးရန်
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   try {
@@ -15,7 +15,10 @@ export async function POST(request: Request) {
     }
 
     const geminiApiKey = process.env.GEMINI_API_KEY;
-    if (!geminiApiKey) {
+    const groqApiKey = process.env.GROQ_API_KEY;
+    const openRouterKey = process.env.OPENROUTER_API_KEY;
+
+    if (!geminiApiKey && !groqApiKey && !openRouterKey) {
       return NextResponse.json(
         { success: false, error: "ငွေပေးချေမှု စစ်ဆေးရေးစနစ် ခေတ္တပြင်ဆင်နေပါသည်။" },
         { status: 500 }
@@ -32,8 +35,8 @@ export async function POST(request: Request) {
     const pkgDays = Number(pkg.days) || 30;
     const pkgName = String(pkg.name || `${pkgDays} Days VIP`);
 
-    // 2. Analyze receipt silently on backend (No "AI" mentioned to user)
     const cleanBase64 = String(imageBase64).replace(/^data:image\/\w+;base64,/, "");
+    const safeMime = mimeType || "image/jpeg";
     const prompt = `Analyze this Myanmar mobile payment receipt (KBZPay, WavePay, AYA Pay, CB Pay, etc.).
 Extract the following fields and return ONLY valid JSON with no markdown or extra text:
 {
@@ -49,72 +52,216 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
   "app": "string (KBZPay, WavePay, etc.)"
 }`;
 
-    const modelsToTry = ["gemini-3.6-flash", "gemini-flash-latest"];
-    let geminiRes: Response | null = null;
+    let rawText = "";
+    let usedProvider = "";
     let lastStatus = 500;
 
-    for (const model of modelsToTry) {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000); // 8s timeout
+    // ---------------------------------------------------------
+    // 1. Gemini API (Primary)
+    // ---------------------------------------------------------
+    if (geminiApiKey) {
+      const geminiModels = ["gemini-3.6-flash", "gemini-flash-latest"];
+      for (const model of geminiModels) {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 7000);
+          const res = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                contents: [
+                  {
+                    parts: [
+                      { text: prompt },
+                      {
+                        inline_data: {
+                          mime_type: safeMime,
+                          data: cleanBase64,
+                        },
+                      },
+                    ],
+                  },
+                ],
+                generationConfig: {
+                  responseMimeType: "application/json",
+                  temperature: 0.1,
+                },
+              }),
+            }
+          );
+          clearTimeout(timeoutId);
+          lastStatus = res.status;
+          if (res.ok) {
+            const data = await res.json();
+            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (text) {
+              rawText = text;
+              usedProvider = model;
+              break;
+            }
+          }
+        } catch (e) {
+          console.error(`Gemini ${model} error:`, e);
+        }
+      }
+    }
 
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
-          {
+    // ---------------------------------------------------------
+    // 2. Groq Vision API (Backup 1 - Fast)
+    // ---------------------------------------------------------
+    if (!rawText && groqApiKey) {
+      const groqModels = [
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "llama-3.2-11b-vision-preview",
+      ];
+      for (const model of groqModels) {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 7000);
+          const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${groqApiKey}`,
+            },
             signal: controller.signal,
             body: JSON.stringify({
-              contents: [
+              model,
+              temperature: 0.1,
+              response_format: { type: "json_object" },
+              messages: [
                 {
-                  parts: [
-                    { text: prompt },
+                  role: "user",
+                  content: [
+                    { type: "text", text: prompt },
                     {
-                      inline_data: {
-                        mime_type: mimeType || "image/jpeg",
-                        data: cleanBase64,
+                      type: "image_url",
+                      image_url: {
+                        url: `data:${safeMime};base64,${cleanBase64}`,
                       },
                     },
                   ],
                 },
               ],
-              generationConfig: {
-                responseMimeType: "application/json",
-                temperature: 0.1,
-              },
             }),
+          });
+          clearTimeout(timeoutId);
+          lastStatus = res.status;
+          if (res.ok) {
+            const data = await res.json();
+            const text = data?.choices?.[0]?.message?.content;
+            if (text) {
+              rawText = text;
+              usedProvider = `groq:${model}`;
+              break;
+            }
           }
-        );
-
-        clearTimeout(timeoutId);
-        lastStatus = res.status;
-        if (res.ok) {
-          geminiRes = res;
-          break;
+        } catch (e) {
+          console.error(`Groq ${model} error:`, e);
         }
-        if (res.status !== 503 && res.status !== 429 && res.status !== 404) {
-          geminiRes = res;
-          break;
-        }
-      } catch (e) {
-        console.error(`Model ${model} error/timeout:`, e);
       }
     }
 
-
-    if (!geminiRes || !geminiRes.ok) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: `ပြေစာ စစ်ဆေးရာတွင် အခက်အခဲရှိနေပါသည်။ (${lastStatus}) ခေတ္တစောင့်ပြီး ပြန်လည်တင်ပေးပါ။`,
-        },
-        { status: 500 }
-      );
+    // ---------------------------------------------------------
+    // 3. OpenRouter Free Vision API (Backup 2)
+    // ---------------------------------------------------------
+    if (!rawText && openRouterKey) {
+      const openRouterModels = [
+        "qwen/qwen2.5-vl-72b-instruct:free",
+        "meta-llama/llama-3.2-11b-vision-instruct:free",
+      ];
+      for (const model of openRouterModels) {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 9000);
+          const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${openRouterKey}`,
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+              model,
+              temperature: 0.1,
+              messages: [
+                {
+                  role: "user",
+                  content: [
+                    { type: "text", text: prompt },
+                    {
+                      type: "image_url",
+                      image_url: {
+                        url: `data:${safeMime};base64,${cleanBase64}`,
+                      },
+                    },
+                  ],
+                },
+              ],
+            }),
+          });
+          clearTimeout(timeoutId);
+          lastStatus = res.status;
+          if (res.ok) {
+            const data = await res.json();
+            const text = data?.choices?.[0]?.message?.content;
+            if (text) {
+              rawText = text;
+              usedProvider = `openrouter:${model}`;
+              break;
+            }
+          }
+        } catch (e) {
+          console.error(`OpenRouter ${model} error:`, e);
+        }
+      }
     }
-    
 
-    const geminiData = await geminiRes.json();
-    const rawText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    const adminId = process.env.NEXT_PUBLIC_ADMIN_TG_ID || "8856358014";
+
+    const sendPhotoToAdmin = async (caption: string) => {
+      if (!botToken || !adminId) return;
+      try {
+        const buffer = Buffer.from(cleanBase64, "base64");
+        const blob = new Blob([buffer], { type: safeMime });
+        const formData = new FormData();
+        formData.append("chat_id", adminId);
+        formData.append("photo", blob, "receipt.jpg");
+        formData.append("caption", caption);
+        formData.append("parse_mode", "HTML");
+
+        await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+          method: "POST",
+          body: formData,
+        });
+      } catch {}
+    };
+
+    // ---------------------------------------------------------
+    // 4. Final Fallback: Telegram Admin sendPhoto
+    // ---------------------------------------------------------
+    if (!rawText) {
+      await sendPhotoToAdmin(
+        `📩 <b>Manual Review Needed (All Engines Busy: ${lastStatus})</b>\n\n` +
+          `👤 User ID: <code>${tgId}</code>\n` +
+          `📦 Package: ${pkgName}\n` +
+          `💰 Expected: ${requiredAmount.toLocaleString()} Ks`
+      );
+      return NextResponse.json({
+        success: true,
+        message:
+          "✅ ငွေလွှဲပြေစာကို လက်ခံရရှိပါပြီ။ စစ်ဆေးအတည်ပြုပြီး မကြာမီ VIP ဖွင့်ပေးပါမည်။",
+      });
+    }
+
+    const cleanedJson = rawText
+      .replace(/```json\s*/gi, "")
+      .replace(/```\s*/g, "")
+      .trim();
 
     let parsed: {
       isReceipt?: boolean;
@@ -130,35 +277,13 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
     } = {};
 
     try {
-      parsed = JSON.parse(rawText);
+      parsed = JSON.parse(cleanedJson);
     } catch {
       return NextResponse.json(
         { success: false, error: "ပြေစာပုံကို ဖတ်၍မရပါ။ ကြည်လင်သော Screenshot ပြန်တင်ပေးပါ။" },
         { status: 400 }
       );
     }
-
-    const botToken = process.env.TELEGRAM_BOT_TOKEN;
-    const adminId = process.env.NEXT_PUBLIC_ADMIN_TG_ID || "8856358014";
-
-    // Helper: Send receipt photo directly to Admin Telegram
-    const sendPhotoToAdmin = async (caption: string) => {
-      if (!botToken || !adminId) return;
-      try {
-        const buffer = Buffer.from(cleanBase64, "base64");
-        const blob = new Blob([buffer], { type: mimeType || "image/jpeg" });
-        const formData = new FormData();
-        formData.append("chat_id", adminId);
-        formData.append("photo", blob, "receipt.jpg");
-        formData.append("caption", caption);
-        formData.append("parse_mode", "HTML");
-
-        await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
-          method: "POST",
-          body: formData,
-        });
-      } catch {}
-    };
 
     if (!parsed.isReceipt || parsed.status !== "success") {
       return NextResponse.json(
@@ -173,7 +298,6 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
     const amount = Math.abs(Number(parsed.amount) || 0);
     const txId = String(parsed.transactionId || "").replace(/\D/g, "");
 
-
     if (!txId || txId.length < 6) {
       return NextResponse.json(
         {
@@ -184,7 +308,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
       );
     }
 
-    // 3. Check if receipt looks edited / suspicious -> Hold for manual review
+    // Suspicious / Edited check
     if (parsed.isEditedOrSuspicious) {
       await sendPhotoToAdmin(
         `⚠️ <b>Suspicious Receipt Detected (Held)</b>\n\n` +
@@ -193,7 +317,8 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
           `💰 Amount: ${amount.toLocaleString()} Ks\n` +
           `🧾 TxID: <code>${txId}</code>\n` +
           `📝 Note: ${parsed.note || "-"}\n` +
-          `🕒 Time: ${parsed.dateTime || "N/A"}`
+          `🕒 Time: ${parsed.dateTime || "N/A"}\n` +
+          `⚙️ Engine: ${usedProvider}`
       );
       return NextResponse.json(
         {
@@ -205,7 +330,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
       );
     }
 
-    // 4. Strict Receiver Name & Phone Last 4 Digits Check
+    // Receiver Name & Last 4 digits check
     const expectedName = (process.env.PAYMENT_RECEIVER_NAME || "Phoe La Min")
       .trim()
       .toLowerCase();
@@ -224,7 +349,8 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
           `💰 Amount: ${amount.toLocaleString()} Ks\n` +
           `👥 Receiver in Slip: ${parsed.receiverName || "-"} (${parsed.receiverPhone || "-"})\n` +
           `📝 Note: ${parsed.note || "-"}\n` +
-          `🧾 TxID: <code>${txId}</code>`
+          `🧾 TxID: <code>${txId}</code>\n` +
+          `⚙️ Engine: ${usedProvider}`
       );
       return NextResponse.json(
         {
@@ -236,7 +362,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
       );
     }
 
-    // 5. Strict Note Check: Must contain "မုန့်ဖိုး"
+    // Note check ("မုန့်ဖိုး")
     const requiredNote = (process.env.PAYMENT_REQUIRED_NOTE || "မုန့်ဖိုး").trim();
     const gotNote = (parsed.note || "").trim();
 
@@ -247,7 +373,8 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
           `📦 Package: ${pkgName}\n` +
           `💰 Amount: ${amount.toLocaleString()} Ks\n` +
           `📝 Note in Slip: ${gotNote || "(မပါပါ)"}\n` +
-          `🧾 TxID: <code>${txId}</code>`
+          `🧾 TxID: <code>${txId}</code>\n` +
+          `⚙️ Engine: ${usedProvider}`
       );
       return NextResponse.json(
         {
@@ -259,7 +386,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
       );
     }
 
-    // 6. Check amount
+    // Amount check
     if (amount < requiredAmount) {
       return NextResponse.json(
         {
@@ -270,7 +397,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
       );
     }
 
-    // 7. Check duplicate Transaction ID
+    // Duplicate Transaction ID check
     const paymentRef = adminDb.collection("verified_slips").doc(txId);
     const existingSlip = await paymentRef.get();
     if (existingSlip.exists) {
@@ -283,7 +410,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
       );
     }
 
-    // 8. Save verified slip & upgrade user to VIP
+    // Save verified slip & upgrade user to VIP
     await paymentRef.set({
       txId,
       amount,
@@ -295,6 +422,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
       tgId: String(tgId),
       packageId,
       pkgName,
+      provider: usedProvider,
       verifiedAt: Date.now(),
     });
 
@@ -315,7 +443,7 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
       { merge: true }
     );
 
-    // 9. Notify Admin with Receipt Photo
+    // Notify Admin with Receipt Photo
     await sendPhotoToAdmin(
       `✅ <b>Auto Payment Approved!</b>\n\n` +
         `👤 User ID: <code>${tgId}</code>\n` +
@@ -324,7 +452,8 @@ Extract the following fields and return ONLY valid JSON with no markdown or extr
         `👥 Receiver: ${parsed.receiverName} (${parsed.receiverPhone})\n` +
         `📝 Note: ${gotNote}\n` +
         `🧾 TxID: <code>${txId}</code>\n` +
-        `🕒 Time: ${parsed.dateTime || "N/A"}`
+        `🕒 Time: ${parsed.dateTime || "N/A"}\n` +
+        `⚙️ Engine: ${usedProvider}`
     );
 
     return NextResponse.json({
