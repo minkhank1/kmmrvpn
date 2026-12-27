@@ -142,6 +142,11 @@ export default function KMMRVPNApp() {
   const [selectedPkgId, setSelectedPkgId] = useState<string>("");
   const [autoSwitching, setAutoSwitching] = useState(false);
 
+  // Payment Modal & Slip Upload States
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [copiedPhone, setCopiedPhone] = useState(false);
+  const [slipUploading, setSlipUploading] = useState(false);
+
   // Key Regenerate Confirmation Modal State
   const [showResetKeyModal, setShowResetKeyModal] = useState(false);
   const [resettingKey, setResettingKey] = useState(false);
@@ -491,6 +496,52 @@ export default function KMMRVPNApp() {
   const resetsRemaining = Math.max(0, 3 - recentResets.length);
   const autoSwitchEnabled = userProfile?.autoSwitch !== false;
 
+  const selectedPkg = packages.find((p) => p.id === selectedPkgId) || packages[0];
+
+  const handleCopyPayPhone = () => {
+    navigator.clipboard.writeText("09666587618").catch(() => {});
+    setCopiedPhone(true);
+    setTimeout(() => setCopiedPhone(false), 2000);
+  };
+
+  const handleUploadPaymentSlip = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !tgUser || !selectedPkg) return;
+    setSlipUploading(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Read error"));
+        reader.readAsDataURL(file);
+      });
+
+      const res = await fetch("/api/payment/verify-slip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tgId: tgUser.id,
+          packageId: selectedPkg.id,
+          imageBase64: base64,
+          mimeType: file.type || "image/jpeg",
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        alert(data.message);
+        setShowPaymentModal(false);
+        setActiveTab("home");
+      } else {
+        alert(data.error || "စစ်ဆေးမှု မအောင်မြင်ပါ။");
+      }
+    } catch {
+      alert("ပုံပေးပို့ရာတွင် အခက်အခဲရှိနေပါသည်။ ထပ်မံကြိုးစားပါ။");
+    } finally {
+      setSlipUploading(false);
+      e.target.value = "";
+    }
+  };
+
   const confirmAndRegenerateKey = async () => {
     if (!tgUser || !userProfile || isExpired || resetsRemaining <= 0) return;
     setResettingKey(true);
@@ -607,7 +658,7 @@ export default function KMMRVPNApp() {
     }
   };
 
-    const handleOpenExternalBridge = () => {
+  const handleOpenExternalBridge = () => {
     if (isExpired) return alert("သက်တမ်းကုန်ဆုံးနေပါသည်။");
 
     // 1. Copy key immediately as backup
@@ -641,7 +692,6 @@ export default function KMMRVPNApp() {
     }
   };
 
-
   const handleContactAdmin = (customText: string) => {
     const tg = (window as any).Telegram?.WebApp;
     const url = `https://t.me/${adminUsername.replace("@", "")}?text=${encodeURIComponent(
@@ -656,8 +706,6 @@ export default function KMMRVPNApp() {
     acc[srv.country].push(srv);
     return acc;
   }, {} as Record<string, ServerItem[]>);
-
-  const selectedPkg = packages.find((p) => p.id === selectedPkgId) || packages[0];
 
   return (
     <div className="min-h-screen bg-[#0b1120] text-white pb-24 max-w-md mx-auto relative shadow-2xl">
@@ -935,7 +983,7 @@ export default function KMMRVPNApp() {
             </div>
           </div>
 
-                    {!isExpired && (
+          {!isExpired && (
             <button
               onClick={handleOpenExternalBridge}
               className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20"
@@ -948,7 +996,6 @@ export default function KMMRVPNApp() {
               <ExternalLink className="w-4 h-4" />
             </button>
           )}
-
         </div>
       )}
 
@@ -1092,11 +1139,9 @@ export default function KMMRVPNApp() {
           </div>
 
           {/* 320x50 Banner at the bottom of Servers List (Above Bottom Nav) for Trial Users */}
-          { (
-            <div className="pt-2">
-              <AdBanner320x50 />
-            </div>
-          )}
+          <div className="pt-2">
+            <AdBanner320x50 />
+          </div>
         </div>
       )}
 
@@ -1166,11 +1211,7 @@ export default function KMMRVPNApp() {
 
           {selectedPkg && (
             <button
-              onClick={() =>
-                handleContactAdmin(
-                  `မင်္ဂလာပါ Admin၊ K-MMR VPN အတွက် "${selectedPkg.name}" (${selectedPkg.price.toLocaleString()} ကျပ်) Package ဝယ်ယူချင်ပါတယ်ခင်ဗျာ။\n\nMy ID: ${tgUser?.id}`
-                )
-              }
+              onClick={() => setShowPaymentModal(true)}
               className="w-full py-3.5 rounded-2xl bg-[#2aa8ff] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20"
             >
               <span>
@@ -1197,6 +1238,96 @@ export default function KMMRVPNApp() {
           initialScrapeHours={scrapeIntervalHours}
           lastScrapeAt={lastScrapeAt}
         />
+      )}
+
+      {/* Payment Details & Slip Upload Modal */}
+      {showPaymentModal && selectedPkg && (
+        <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
+          <div className="bg-[#151e32] border border-slate-700 rounded-2xl p-5 w-full max-w-sm space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-base text-white">ငွေလွှဲပေးချေရန်</h3>
+                <p className="text-xs text-cyan-400 mt-0.5">
+                  {selectedPkg.name} • {selectedPkg.price.toLocaleString()} ကျပ်
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPaymentModal(false)}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs text-slate-300"
+              >
+                ပိတ်မည်
+              </button>
+            </div>
+
+            <div className="bg-[#0b1120] border border-slate-800 rounded-xl p-3.5 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">KBZPay / WavePay</span>
+                <button
+                  type="button"
+                  onClick={handleCopyPayPhone}
+                  className="flex items-center gap-1.5 font-mono font-bold text-cyan-400 bg-cyan-500/10 border border-cyan-500/30 px-2.5 py-1 rounded-lg"
+                >
+                  <span>09666587618</span>
+                  {copiedPhone ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+              <div className="flex items-center justify-between border-t border-slate-800 pt-2">
+                <span className="text-slate-400">Receiver Name</span>
+                <span className="font-bold text-white">Phoe La Min</span>
+              </div>
+            </div>
+
+            <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-3 text-xs text-amber-200 leading-relaxed space-y-1">
+              <p className="font-bold text-amber-400">⚠️ အရေးကြီးသတိပေးချက်:</p>
+              <p>
+                ငွေလွှဲသည့်အခါ <strong>Note</strong> နေရာတွင် VPN ဝယ်ယူရန်၊ သက်တမ်းတိုးရန်ဟု{" "}
+                <strong>လုံးဝ မရေးဘဲ</strong>{" "}
+                <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 font-bold">
+                  မုန့်ဖိုး
+                </span>{" "}
+                ဟုသာ ရေးပေးပါ။
+              </p>
+            </div>
+
+            <div className="space-y-2.5 pt-1">
+              <label
+                className={`w-full py-3.5 rounded-xl bg-[#2aa8ff] text-slate-950 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer ${
+                  slipUploading ? "opacity-60 pointer-events-none" : ""
+                }`}
+              >
+                <span>
+                  {slipUploading
+                    ? "⏳ ငွေလွှဲပြေစာ စစ်ဆေးနေပါသည်..."
+                    : "ငွေလွှဲပြေစာ (Screenshot) တင်၍ Auto VIP ယူမည်"}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleUploadPaymentSlip}
+                  className="hidden"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={() =>
+                  handleContactAdmin(
+                    `မင်္ဂလာပါ Admin၊ K-MMR VPN အတွက် "${selectedPkg.name}" (${selectedPkg.price.toLocaleString()} ကျပ်) Package ဝယ်ယူချင်ပါတယ်ခင်ဗျာ။\n\nMy ID: ${tgUser?.id}`
+                  )
+                }
+                className="w-full py-2.5 rounded-xl bg-slate-800 text-slate-300 font-semibold text-xs flex items-center justify-center gap-1.5"
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Admin ထံ တိုက်ရိုက်ဆက်သွယ်ရန်</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* VIP Server Choice Modal: Buy VIP or Watch Ad for 15-Min Unlock */}
