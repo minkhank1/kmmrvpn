@@ -75,15 +75,18 @@ const geminiRes = await fetch(
       }
     );
 
-    if (!geminiRes.ok) {
+        if (!geminiRes.ok) {
+      const errBody = await geminiRes.text();
+      console.error("Gemini API Error:", geminiRes.status, errBody);
       return NextResponse.json(
         {
           success: false,
-          error: "ပြေစာ စစ်ဆေးရာတွင် အခက်အခဲရှိနေပါသည်။ ခေတ္တစောင့်ပြီး ပြန်လည်တင်ပေးပါ။",
+          error: `ပြေစာ စစ်ဆေးရာတွင် အခက်အခဲရှိနေပါသည်။ (${geminiRes.status})`,
         },
         { status: 500 }
       );
-    }
+        }
+    
 
     const geminiData = await geminiRes.json();
     const rawText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
