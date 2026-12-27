@@ -129,8 +129,8 @@ export default function KMMRVPNApp() {
 
   // Global Settings
   const [adminIds, setAdminIds] = useState<string[]>([SUPER_ADMIN_ID]);
-  const [adminUsername, setAdminUsername] = useState("Farah_VPN");
-  const [channelLink, setChannelLink] = useState("https://t.me/Farah_VPN");
+  const [adminUsername, setAdminUsername] = useState("l0l_ll0ll");
+  const [channelLink, setChannelLink] = useState("https://t.me/kmmrvpn");
   const [githubRepoUrl, setGithubRepoUrl] = useState("");
   const [sourceChannelUsername, setSourceChannelUsername] = useState("");
   const [scrapeIntervalHours, setScrapeIntervalHours] = useState<number>(6);
@@ -199,8 +199,8 @@ export default function KMMRVPNApp() {
       } else {
         await setDoc(sysRef, {
           adminIds: [SUPER_ADMIN_ID],
-          adminUsername: "Farah_VPN",
-          channelLink: "https://t.me/Farah_VPN",
+          adminUsername: "l0l_ll0ll",
+          channelLink: "https://t.me/kmmrvpn",
           githubRepoUrl: "",
           sourceChannelUsername: "",
           scrapeIntervalHours: 6,
