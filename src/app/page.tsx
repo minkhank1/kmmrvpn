@@ -1278,13 +1278,15 @@ export default function KMMRVPNApp() {
                   {selectedPkg.name} • {selectedPkg.price.toLocaleString()} ကျပ်
                 </p>
               </div>
-              <button
+                            <button
                 type="button"
+                disabled={slipUploading}
                 onClick={() => setShowPaymentModal(false)}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs text-slate-300"
+                className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 ပိတ်မည်
               </button>
+
             </div>
 
             <div className="bg-[#0b1120] border border-slate-800 rounded-xl p-3.5 space-y-2.5 text-xs">
@@ -1332,9 +1334,10 @@ export default function KMMRVPNApp() {
                     ? "⏳ ငွေလွှဲပြေစာ စစ်ဆေးနေပါသည်..."
                     : "ငွေလွှဲပြေစာ (Screenshot) တင်၍ Auto VIP ယူမည်"}
                 </span>
-                <input
+                                <input
                   type="file"
                   accept="image/*"
+                  disabled={slipUploading}
                   onChange={handleUploadPaymentSlip}
                   className="hidden"
                 />
@@ -1493,5 +1496,26 @@ export default function KMMRVPNApp() {
         )}
       </div>
     </div>
+    
+          {/* Full-Screen Loading Overlay (Blocks all clicks during verification) */}
+      {slipUploading && (
+        <div
+          className="fixed inset-0 bg-black/85 backdrop-blur-sm z-[999] flex flex-col items-center justify-center p-6 text-center"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="bg-[#151e32] border border-cyan-500/40 rounded-2xl p-6 w-full max-w-xs flex flex-col items-center gap-4 shadow-2xl shadow-cyan-500/10">
+            <div className="w-12 h-12 rounded-full border-4 border-slate-700 border-t-cyan-400 animate-spin" />
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-white">
+                ငွေလွှဲပြေစာ စစ်ဆေးနေပါသည်...
+              </h3>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                ခေတ္တစောင့်ဆိုင်းပေးပါ။ စစ်ဆေးနေစဉ်အတွင်း App ကို မပိတ်ပါနှင့်။
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
   );
 }
